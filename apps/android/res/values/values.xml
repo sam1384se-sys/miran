@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app">میران</string>
+  <color name="navy">#17145a</color>
+  <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:windowBackground">@color/navy</item>
+    <item name="android:colorPrimary">@color/navy</item>
+    <item name="android:colorPrimaryDark">@color/navy</item>
+    <item name="android:colorAccent">#d3141c</item>
+    <item name="android:statusBarColor">@color/navy</item>
+    <item name="android:navigationBarColor">@color/navy</item>
+  </style>
+</resources>

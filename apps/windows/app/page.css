@@ -1,0 +1,4 @@
+@font-face{font-family:V;src:url(font.woff2);font-weight:100 900}
+body{margin:0;height:100vh;display:grid;place-content:center;justify-items:center;gap:14px;background:radial-gradient(circle at 50% 42%,#2c2a86,#17145a 62%);color:#fff;font:16px V,sans-serif;text-align:center;user-select:none;overflow:hidden}
+img{width:230px}h1{font-size:22px;margin:0}p{margin:0}button{font:700 16px V;color:#fff;background:#d3141c;border:0;border-radius:14px;padding:12px 32px;cursor:pointer}
+#date,#date:target{display:none}body:has(#date:target) #net{display:none}body:has(#date:target) #date{display:block}

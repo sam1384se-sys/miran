@@ -1,0 +1,361 @@
+{
+  "project": "Miran Sales & Distribution System",
+  "role": "You are a senior full-stack engineer and product designer. Build, test and deploy the complete system described here. No placeholders, no mock data, no invented prices.",
+  "goal": "An online sales platform for the Miran meat-products factory (Mashhad, Iran), modelled on how large Iranian food distributors such as Mihan and Kalleh run field sales. Visitors record what each customer wants on a tablet or phone; only the sales manager approves; the accountant tracks money.",
+  "language_and_locale": {
+    "ui": "Persian, full RTL",
+    "digits": "Persian",
+    "calendar": "Jalali",
+    "timezone": "Asia/Tehran",
+    "currency": "Toman (integers)"
+  },
+  "platform": {
+    "hosting": "Cloudflare Workers free plan with static assets",
+    "database": "Cloudflare D1 (SQLite), chosen over Supabase/MySQL: free, same network as the Worker, never pauses when idle",
+    "domain": "miran.sam4.lol (custom domain; never override an existing DNS record)",
+    "frontend": "Vanilla ES modules, installable PWA, no CDN dependencies",
+    "secrets": [
+      "DB_USER",
+      "DB_PASS",
+      "VAPID_PUB",
+      "VAPID_KEY",
+      "HELLO_KEY"
+    ],
+    "secrets_rule": "Read from Worker secrets only. Never write them in code, config or logs.",
+    "backup_domain": "miran.saman84.loc.cc: same Worker and database, on another registered domain"
+  },
+  "users_and_roles": {
+    "sign_in": "Staff: one field, their personal code; the code tells the system who they are. Customers: mobile + password, no code.",
+    "safety": [
+      "No staff access without a code, so strangers cannot get in",
+      "20 wrong codes per IP in 15 minutes, then blocked",
+      "Lost or leaked code: a manager makes a new one; disabling a person signs them out at once"
+    ],
+    "permissions": {
+      "manager": "Everything except approving orders, changing stock and issuing invoices or delivery orders; roles, codes, deleting expenses",
+      "sales_manager": "The only role that approves or rejects orders; prices, products, non-admin users, reports",
+      "accountant": "Documents and accounting only: dashboard with collections, debts and largest debtors; delivery orders and invoices (the only role that issues them); payments and expenses; orders (view, mark shipped or delivered); customer accounts (view); returns (view); sales reports; chat. Stock, products, batches, shop owners, visits, users, adding or editing customers and entering returns do not appear at all, and the server refuses them too.",
+      "phone_visitor": "Own orders and visits, see own and online shop orders and request approval, all customers, record payments, chat",
+      "field_visitor": "Same as phone_visitor, plus GPS location on visits"
+    },
+    "shop_owner": {
+      "account": "Separate table, cookie and session kind from staff; no staff route accepts it",
+      "sign_up": "Sign-in page has two choices: staff or customer/shop owner. Direct link: /#/shop. No approval: signing up signs the customer straight in and they can order at once",
+      "can_see": "Products and prices (no stock figures), own orders, own payments, own balance",
+      "account_setup": "Sign-up creates a new customer record; the active phone visitor is responsible unless a manager picks someone else. The phone is not verified, so never link to an existing customer automatically; a manager can link later, which moves the order history. Self-claimed wholesalers get normal prices until a manager confirms",
+      "seen_by_staff": "Managers, visitors and the accountant see each shop: name, owner, phone, address, map, sign-up date, with a badge and notice for new ones. Only managers edit. Every online order opens with a card saying who the shop is and where.",
+      "own_details": "The customer can edit shop name, owner name, area and address in the account page; staff see the change at once"
+    },
+    "warehouse_keeper": "Role 'warehouse' (انباردار). The only role that can change stock, managers included in the ban. Sees only the stock page, team chat and own account; every other API route answers 403. Types the counted quantity per product; the server subtracts goods reserved for approved, unshipped orders. Signs in with a code like all staff.",
+    "order_approval": "Only the sales manager approves or rejects orders. The manager, both visitor roles and the accountant see orders and can press \"request approval\", which sends the sales manager a private message with a button that opens the order. Visitors see their own orders and the online shop orders. Every approval is written to the audit log.",
+    "first_page": "Everyone sees the Miran logo banner with their own number: managers factory sales, visitors own sales, accountant collected this month, warehouse products in stock, customer own purchases this month. Below it, a daily sales chart: last 14 days by default, or any Persian month chosen from a list or with previous/next arrows, with the period total and order count. Visitors only see their own sales.",
+    "staff_codes": {
+      "rule": "Each colleague has one permanent personal code made by a manager. Name and role are stored with it. It works on every sign-in, on several devices, until a manager makes a new one; then the old code and its open sessions stop at once.",
+      "format": "8 letters/digits without look-alikes, shown XXXX-XXXX once, stored only as SHA-256, no expiry",
+      "first_people": [
+        {
+          "name": "مدیر نمونه",
+          "role": "manager"
+        },
+        {
+          "name": "مدیر فروش نمونه",
+          "role": "sales_manager"
+        },
+        {
+          "name": "ویزیتور تلفنی نمونه",
+          "role": "phone_visitor"
+        },
+        {
+          "name": "ویزیتور حضوری نمونه",
+          "role": "field_visitor"
+        },
+        {
+          "name": "حسابدار",
+          "role": "accountant"
+        },
+        {
+          "name": "انباردار نمونه",
+          "role": "warehouse"
+        }
+      ],
+      "rule_admin": "Only the manager can make codes for manager or sales manager roles"
+    }
+  },
+  "products": [
+    {
+      "name": "همبرگر ۳۰٪",
+      "category": "همبرگر",
+      "unit": "pack",
+      "price_toman": 115000,
+      "photo": "burger pack",
+      "orderable": true
+    },
+    {
+      "name": "سوسیس آلمانی درجه A",
+      "category": "سوسیس",
+      "unit": "kg",
+      "price_toman": 250000,
+      "photo": "German sausage",
+      "orderable": false
+    },
+    {
+      "name": "سوسیس آلمانی درجه B",
+      "category": "سوسیس",
+      "unit": "kg",
+      "price_toman": 185000,
+      "photo": "German sausage",
+      "orderable": true
+    },
+    {
+      "name": "هات داگ ۵۵٪",
+      "category": "سوسیس",
+      "unit": "kg",
+      "price_toman": 320000,
+      "photo": "hot dog",
+      "orderable": true
+    },
+    {
+      "name": "کوکتل درجه B",
+      "category": "سوسیس",
+      "unit": "kg",
+      "price_toman": 210000,
+      "photo": "cocktail",
+      "orderable": true
+    },
+    {
+      "name": "کالباس خشک ۶۰٪ خانواده",
+      "category": "کالباس",
+      "unit": "kg",
+      "price_toman": 350000,
+      "photo": "green dry salami",
+      "orderable": true
+    },
+    {
+      "name": "کالباس خشک ۶۰٪ رول بزرگ",
+      "category": "کالباس",
+      "unit": "kg",
+      "price_toman": 420000,
+      "photo": "green dry salami",
+      "orderable": true
+    },
+    {
+      "name": "مارتادلا ۴۰٪ خانواده",
+      "category": "کالباس",
+      "unit": "kg",
+      "price_toman": 250000,
+      "photo": "small red mortadella",
+      "orderable": true
+    },
+    {
+      "name": "مارتادلا ۴۰٪ رول بزرگ",
+      "category": "کالباس",
+      "unit": "kg",
+      "price_toman": 300000,
+      "photo": "long red mortadella",
+      "orderable": true
+    }
+  ],
+  "excluded_for_now": "German sausage grade A is saved but hidden from ordering. Price-list items without a photo (30% loghmeh, 60% burger, cocktail A, Danish dry salami, both Lyoner sizes) are left out.",
+  "images": "Use the supplied photos. Remove background, table, hand and watch; keep packaging text, colours and proportions untouched; export transparent WebP. Use the supplied Miran logo as is.",
+  "modules": {
+    "dashboard": [
+      "Sales today and this Jalali month",
+      "14-day sales chart",
+      "Top products",
+      "Visitor performance against monthly target",
+      "Receivables",
+      "Follow-ups due",
+      "Low stock"
+    ],
+    "new_order": [
+      "Photo catalogue with category filter",
+      "Large quantity steppers, decimals allowed",
+      "Customer picker with search",
+      "Discount, payment method, delivery date, note",
+      "Credit-limit warning"
+    ],
+    "orders": {
+      "flow": "submitted -> approved -> shipped -> delivered, or rejected / cancelled",
+      "rules": [
+        "Approval needs a price for every item and enough tracked stock",
+        "Approval lowers stock and adds to the customer's debt, exactly once",
+        "Cancelling an approved order returns the stock",
+        "Only submitted orders can be edited"
+      ],
+      "extras": [
+        "Printable proforma invoice",
+        "Search, status and date filters"
+      ],
+      "for_a_customer": "Managers and both visitor roles can order on behalf of any customer, chosen by name, owner, phone or address, or add a new shop (name, owner, phone, address) without leaving the order. A phone already on file offers the existing customer. The customer sees the order in their own account."
+    },
+    "customers": [
+      "Profile, area, address, GPS, credit limit",
+      "Balance",
+      "History of orders, payments and visits"
+    ],
+    "visits": [
+      "Result",
+      "Note",
+      "Next follow-up date",
+      "Optional GPS"
+    ],
+    "warehouse": [
+      "Stock in and out with a reason",
+      "Movement log",
+      "Low-stock threshold"
+    ],
+    "finance": [
+      "Payments: cash, POS, card transfer, cheque with due date",
+      "Pending / confirmed / bounced",
+      "Expenses",
+      "Customer balances",
+      "Excel-ready CSV"
+    ],
+    "reports": [
+      "By product, person, customer and visit result, for any date range"
+    ],
+    "messages": [
+      "One group for everyone",
+      "Private one-to-one chats, unreadable by others",
+      "Unread badges",
+      "Every message, in the group and in private chats, shows the sender's full name with their role beside it"
+    ],
+    "database_console": "Separate page #/database, signed in with DB_USER / DB_PASS: browse tables, download a full backup, issue activation codes. Never show password hashes.",
+    "shop_portal": [
+      "Order from the photo catalogue with special prices and gifts applied",
+      "Order status, cancel while pending, reorder",
+      "Balance and payments",
+      "Online orders reach every staff member with an 'online' tag, badge and toast; sales count for the responsible visitor; only that visitor or a manager can edit"
+    ],
+    "returns": [
+      "Visitor files a return with product, amount, reason and batch",
+      "Manager approves once: customer balance drops, healthy goods go back to their batch, damaged or expired goods do not"
+    ],
+    "batches_and_expiry": [
+      "Stock enters with batch code, production and expiry date",
+      "Approval takes the earliest expiry first; expired batches are never sold",
+      "Expiry warnings",
+      "Recall list: which customers received a batch"
+    ],
+    "special_prices_and_gifts": [
+      "Quantity tiers, optionally per customer type and date range",
+      "Buy X get Y free, same or another product",
+      "Same pricing module runs in the browser and on the server; the server decides"
+    ],
+    "visitor_routes": [
+      "Manager arranges customers per visitor and weekday, by area or nearest-first",
+      "Visitor sees today's list, order and visit buttons, map directions and progress"
+    ],
+    "maps": [
+      "In-app map (Leaflet + OpenStreetMap, self-hosted library, attribution shown) with the day's stops as numbered pins: red next, green visited",
+      "Tap a pin: mini map with own position, distance, and buttons to navigate with Neshan or Google Maps",
+      "Neshan links: https://nshn.ir/?origin=lat,lng&destination=lat,lng&vehicle=d on Android and web, neshan://?origin=...&destination=... on iPhone; get the origin from geolocation first",
+      "Location picker (map moves under a fixed pin, or use current location) for staff on customers and for customers at sign-up and in their account",
+      "Route arranging window: all located customers on a map, tap in visiting order to add (numbered pin), tap again to remove, shop names under pins"
+    ],
+    "stock_visibility": "Available stock (without expired batches) shows on every product in the staff order page and on the stock page. Customers and shop owners never receive stock data, not even in API responses.",
+    "cash_discount": "A percent set by managers (8 by default). Applied automatically to cash orders; computed on the server for customer orders.",
+    "chat_extras": "Emoji panel (recent, faces, hands, work and products, signs) that keeps the phone keyboard closed; one to three emoji alone are shown large. Reply to any message: the quoted name and text appear in the bubble, tapping it scrolls to the original. A reply can only quote a message of the same conversation.",
+    "chat_rules": "Everyone writes in the group. Private messages exist only between the sales manager and each colleague; the server refuses any other private chat.",
+    "invoice_and_delivery_order": {
+      "who": "Only the accountant issues them, only for orders approved by the sales manager. Whoever may see the order may read and print them; the customer sees them in their own orders.",
+      "flow": "One button issues both and prints them on two pages: the driver signs the delivery order and takes the invoice to the customer.",
+      "delivery_order": "No prices: products, quantity including gifts, batches, sender, receiver with phone and address, driver, plate, signature boxes for driver, warehouse and receiver. Driver, plate and note can be corrected later.",
+      "invoice": "Seller, buyer, lines, gifts, discount, payable, payment method, signature boxes",
+      "rules": [
+        "Each kind has its own gapless number; one of each per order, even on double click",
+        "Contents are a frozen copy of the order at issue time",
+        "Cancelling the order marks its documents void"
+      ]
+    },
+    "trial_access": {
+      "what": "A time-limited full-access code (users.trial = minutes) for the developer. The clock starts at first sign-in; the server checks the end on every request.",
+      "view": "A bar on every page shows the time left and switches between all six roles.",
+      "limits": "Cannot create, change or renew any staff or shop code or user. Hidden from colleagues. Only the manager can renew it with a new code."
+    },
+    "installed_apps": {
+      "android": "APK version 2: the screens are inside the app and open from the phone with a logo opening screen; newer screens are used when the server has a newer release",
+      "windows": "Two independent Electron programs with their own window, engine, icon, printing and saved login; no browser needed. Windows 10/11 64-bit: current Electron. Windows 7 SP1, 8 and any 32-bit Windows: Electron 22 (last version for Windows 7), software drawing, own root certificates as a second check. Downloads can resume.",
+      "iphone": "Add to Home Screen, full screen",
+      "updates": "An open page replaces itself after a release, but never while someone is typing or a window is open"
+    },
+    "shop_location": "When a shop owner confirms their point on the map, the server looks the point up in OpenStreetMap (Nominatim) and replaces the district and address in their profile. If the map does not know the street, the old text stays and they are asked to type it."
+  },
+  "offline": "Orders, visits and payments made without internet wait on the device and send themselves later. Each carries a unique id so a resend never creates a duplicate.",
+  "design": {
+    "direction": "Taken from Miran's own packaging: deep navy, brand red, amber and sky blue, with the curved label shape behind each product photo",
+    "colors": {
+      "navy": "#17145A",
+      "red": "#D3141C",
+      "amber": "#F9A826",
+      "sky": "#1C86D1",
+      "background": "#EDF0F7"
+    },
+    "font": "Vazirmatn, self-hosted",
+    "layout": {
+      "desktop": "Right sidebar",
+      "tablet": "Icon rail with catalogue and cart side by side",
+      "phone": "Bottom tab bar, menu sheet, sticky cart bar"
+    },
+    "rules": [
+      "Touch targets at least 44px",
+      "Safe-area insets and 100dvh, no clipped UI on iPhone X",
+      "Inputs 16px or larger so iOS does not zoom",
+      "Status is always text plus colour",
+      "Respect reduced motion"
+    ]
+  },
+  "security": [
+    "Passwords salted and hashed",
+    "HttpOnly, Secure, SameSite=Strict session cookies",
+    "Every permission enforced on the server",
+    "Rate-limited sign-in",
+    "Escaped output and a strict Content-Security-Policy",
+    "Audit log for orders, payments and users"
+  ],
+  "acceptance_tests": [
+    "A stranger cannot activate a manager account",
+    "A visitor sees only their own orders and online shop orders, and cannot see finance",
+    "Two simultaneous approvals change stock once",
+    "An offline order arrives once after reconnecting",
+    "A bounced cheque restores the customer's debt",
+    "No horizontal overflow at 375, 1024 and 1360 px",
+    "No staff access without a code; the same code works again after sign-out; a replaced code stops at once; every role except the sales manager gets 403 on approve and reject",
+    "A private chat message can never be quoted in another conversation",
+    "Every role except the accountant gets 403 when issuing a document; an issued invoice stays the same after the customer changes their details",
+    "A trial code gives exactly its minutes, a second sign-in does not extend it, and afterwards both the page and the code are refused",
+    "Pressing every button the accountant can see never shows an access message",
+    "Confirming a point in Mashhad fills in district and street, and unsaved text in the other fields survives",
+    "The staff guide is refused without a staff sign-in",
+    "With the main domain dead or parked, both programs open the backup domain",
+    "A backup restored into an empty database is identical to the source",
+    "A slow connection never wipes a half-filled sign-up form"
+  ],
+  "test_copy": "miran-test.sam4.lol: same code, its own database with sample data and one-tap sign-in per role. Never shares data or accounts with the real site",
+  "pricing_source": "Factory price list dated 1405/09/21, printed in Rial; stored in Toman (Rial / 10).",
+  "apps": {
+    "android": "Signed APK: a small Java WebView shell with location, photo picker, printing, file saving, back button; outside links open in their own apps. Keep the signing key for updates.",
+    "windows": "NSIS setup.exe, per-user, no admin: desktop and Start menu shortcuts, installs an independent Electron program; never opens a browser.",
+    "iphone": "Add to Home Screen opens full screen: viewport-fit=cover, safe areas, navy strip behind the clock, launch images per screen size.",
+    "icons": "Transparent logo in the browser tab; logo on navy for home screens."
+  },
+  "notifications": {
+    "what": "Each person only gets news about their own work: new order to the sales manager, result to the visitor and customer, approved order to the accountant, new messages",
+    "storage": "notices table; repeated news of one kind within 10 minutes is merged",
+    "delivery": [
+      "Live over WebSocket while open",
+      "Web Push for browsers and iPhone 16.4+ (home-screen app)",
+      "Windows program stays beside the clock and starts with Windows",
+      "Android background service"
+    ],
+    "settings": "On/off and a test button in the account page"
+  },
+  "continuity": {
+    "failover": "The Windows and Android programs check a signed /api/hello; if the main domain is dead or belongs to somebody else they open the backup domain by themselves",
+    "backup": "Full copy to a separate D1 database every 4 hours, with a tested restore script",
+    "domain_watch": "Managers are warned 30, 14, 7, 3 and 1 days before the main domain expires"
+  },
+  "address_search": "Typed address search on the map window for everyone: big result list over the map, Mashhad first, joined or separate alley numbers, nearest alleys when the exact one is not on the map; picking a point fills in the address",
+  "animations": "Every icon has its own movement: on hover with a mouse, on tap and in turn by itself on phones and tablets; chat messages fly in when sent or received; logo splash and title on the front page; reduced motion stops the endless ones",
+  "guide": "Persian illustrated PDF guides: one for all staff roles (only after sign-in) and one for customers"
+}

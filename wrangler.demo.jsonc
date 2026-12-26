@@ -1,0 +1,11 @@
+{
+  "name": "miran-demo",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": true,
+  "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/", "/api/*", "/app/*.exe", "/guide/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "miran-demo", "database_id": "a7b8e490-f1dc-4c7f-b390-1a873274931b", "migrations_dir": "migrations" }],
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  "observability": { "enabled": true }
+}
