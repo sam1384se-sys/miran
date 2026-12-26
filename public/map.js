@@ -9,6 +9,9 @@ const load = () => lib ||= new Promise((ok, no) => {
   document.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="/vendor/leaflet.css">');
   const s = document.createElement('script'); s.src = '/vendor/leaflet.js'; s.onload = () => ok(window.L); s.onerror = () => { lib = null; s.remove(); no(new Error('نقشه باز نشد. اینترنت را بررسی کنید.')); }; document.head.append(s);
 });
+// The brand as a map pin: the shop on the way there, and the pin the map moves under.
+const BRAND = h`<i class="bp"><img src="/img/pin.webp" alt="" width="46" height="46" draggable="false"></i>`;
+const brandPin = (L) => L.divIcon({ className: 'mk-brand', html: String(BRAND), iconSize: [58, 58], iconAnchor: [29, 69] });
 const pin = (L, text, cls = '') => L.divIcon({ className: 'mk ' + cls, html: h`<b>${text}</b>`, iconSize: [36, 36], iconAnchor: [18, 43] });
 const me = (L, p) => L.marker([p.lat, p.lng], { icon: L.divIcon({ className: 'mk-me', iconSize: [20, 20] }), title: 'موقعیت من', alt: 'موقعیت من', keyboard: false });
 async function create(el, center = MASHHAD, zoom = 12) {
@@ -46,18 +49,18 @@ export async function goMount(box, c) {
   const el = $('[data-map]', box), a = $('[data-neshan]', box); let m = {};
   if (IOS) a.addEventListener('click', () => setTimeout(() => document.visibilityState === 'visible' && toast('اگر نشان باز نشد، یعنی روی گوشی نصب نیست. از گوگل‌مپ استفاده کنید.', 'bad'), 2200));
   const here = geo();
-  try { m = await create(el, [c.lat, c.lng], 15); if (m.map) m.L.marker([c.lat, c.lng], { icon: pin(m.L, '★', 'next'), title: c.shop, alt: c.shop }).addTo(m.map); } catch (e) { el.innerHTML = h`<p class="mapmsg">${e.message}</p>`; }
+  try { m = await create(el, [c.lat, c.lng], 15); if (m.map) m.L.marker([c.lat, c.lng], { icon: brandPin(m.L), title: c.shop, alt: c.shop }).addTo(m.map); } catch (e) { el.innerHTML = h`<p class="mapmsg">${e.message}</p>`; }
   const p = await here; if (!p.lat || !el.isConnected) return;
   a.href = neshan(c, p); const d = km(p, c);
   $('[data-dist]', box).append(` · فاصله مستقیم از شما: ${d < 1 ? `${num(Math.round(d * 100) * 10)} متر` : `${num(Math.round(d * 10) / 10)} کیلومتر`}`);
-  if (m.map) { me(m.L, p).addTo(m.map); m.map.fitBounds([[c.lat, c.lng], [p.lat, p.lng]], { padding: [44, 44], maxZoom: 16 }); }
+  if (m.map) { me(m.L, p).addTo(m.map); m.map.fitBounds([[c.lat, c.lng], [p.lat, p.lng]], { paddingTopLeft: [44, 84], paddingBottomRight: [44, 30], maxZoom: 16 }); }
 }
 
 // Choose a point: the map moves under a fixed pin, which is easy to use with one thumb.
 export function pickPlace(start) {
   return new Promise((ok) => {
     const d = $('#picker'); let res = null, m = {}, turn = 0, timer, plaque = '', wanted;
-    d.innerHTML = h`<div class="dh"><h2>موقعیت روی نقشه</h2><button type="button" class="ic" data-x aria-label="بستن">${icon('x')}</button></div><div class="db"><form class="find" data-find role="search"><input name="q" type="search" enterkeyhint="search" autocomplete="off" maxlength="160" aria-label="نشانی را بنویسید" placeholder="نشانی را بنویسید؛ مثل طبرسی ۱۱"><button class="btn navy">${icon('search')}پیدا کن</button></form><div class="pickbox"><div class="map" data-map></div><i class="mk next aim" aria-hidden="true"><b>★</b></i><div class="found" data-found role="status" hidden></div></div><p class="aimhint" data-hint></p><div class="df"><button type="button" class="btn pri" data-ok disabled>ثبت همین نقطه</button><button type="button" class="btn" data-me>${icon('pin')}موقعیت الان من</button></div></div>`;
+    d.innerHTML = h`<div class="dh"><h2>موقعیت روی نقشه</h2><button type="button" class="ic" data-x aria-label="بستن">${icon('x')}</button></div><div class="db"><form class="find" data-find role="search"><input name="q" type="search" enterkeyhint="search" autocomplete="off" maxlength="160" aria-label="نشانی را بنویسید" placeholder="نشانی را بنویسید؛ مثل طبرسی ۱۱"><button class="btn navy">${icon('search')}پیدا کن</button></form><div class="pickbox"><div class="map" data-map></div><div class="mk-brand aim" aria-hidden="true">${BRAND}</div><div class="found" data-found role="status" hidden></div></div><p class="aimhint" data-hint></p><div class="df"><button type="button" class="btn pri" data-ok disabled>ثبت همین نقطه</button><button type="button" class="btn" data-me>${icon('pin')}موقعیت الان من</button></div></div>`;
     const hint = (p) => { $('[data-hint]', d).innerHTML = p ? h`${icon('check')}<span><b>${p.name}</b>${p.near ? ` · ${p.near}` : ''}</span>` : 'نوک نشانگر قرمز را روی محل فروشگاه ببرید و بعد ثبت را بزنید.'; }; hint();
     const fit = new ResizeObserver(() => m.map?.invalidateSize({ animate: false })); fit.observe($('.pickbox', d));
     d.onclose = () => { d.onclose = null; clearTimeout(timer); fit.disconnect(); m.map?.remove(); d.innerHTML = ''; ok(res); }; d.showModal();
@@ -85,7 +88,7 @@ export function pickPlace(start) {
     form.onsubmit = (e) => { e.preventDefault(); q.blur(); find(false); }; q.oninput = () => { clearTimeout(timer); turn++; timer = setTimeout(() => find(true), 700); };
     $('[data-x]', d).onclick = () => d.close(); $('[data-me]', d).onclick = () => { box.hidden = true; hint(); mine(); };
     $('[data-ok]', d).onclick = () => { const c = m.map.getCenter(); if (m.map.getZoom() < 14) return toast('کمی بیشتر زوم کنید تا محل دقیق‌تر باشد.', 'bad'); res = { lat: +c.lat.toFixed(6), lng: +c.lng.toFixed(6), plaque }; d.close(); };
-    create($('[data-map]', d), start?.lat ? [start.lat, start.lng] : undefined, start?.lat ? 17 : 12).then((x) => { if (!x.map) return; m = x; if (!d.open) return m.map.remove(); $('[data-ok]', d).disabled = false; if (wanted) m.map.setView([wanted.lat, wanted.lng], 17); else if (!start?.lat) mine(true); }, (e) => { $('[data-map]', d).innerHTML = h`<p class="mapmsg">${e.message}</p>`; });
+    create($('[data-map]', d), start?.lat ? [start.lat, start.lng] : undefined, start?.lat ? 17 : 12).then((x) => { if (!x.map) return; m = x; if (!d.open) return m.map.remove(); const aim = $('.aim', d); m.map.on('movestart', () => aim.classList.add('up')).on('moveend', () => aim.classList.remove('up')); $('[data-ok]', d).disabled = false; if (wanted) m.map.setView([wanted.lat, wanted.lng], 17); else if (!start?.lat) mine(true); }, (e) => { $('[data-map]', d).innerHTML = h`<p class="mapmsg">${e.message}</p>`; });
   });
 }
 export const placeField = (has) => h`<div class="f place"><span>موقعیت روی نقشه</span><input type="hidden" name="lat"><input type="hidden" name="lng"><button type="button" class="cust ${has ? 'set' : ''}" data-do="placePick">${icon('pin')}<span class="grow">${has ? 'ثبت شده. برای تغییر بزنید' : 'انتخاب روی نقشه'}</span></button></div>`;
