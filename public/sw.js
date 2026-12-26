@@ -1,5 +1,5 @@
 // Network first for the app shell (always fresh online), cache first for fonts and pictures.
-const C = 'miran-43', SHELL = ['/', '/app.js', '/lib.js', '/pricing.js', '/shop.js', '/live.js', '/hosts.js', '/docs.js', '/map.js', '/vendor/leaflet.js', '/vendor/leaflet.css', '/icons.js', '/app.css', '/fonts/vazirmatn.woff2', '/img/logo.webp', '/img/pin.webp', '/img/logo-big.webp', '/img/burger30.webp', '/img/german.webp', '/img/hotdog.webp', '/img/cocktail.webp', '/img/dry-roll.webp', '/img/mortadella-family.webp', '/img/mortadella-roll.webp'];
+const C = 'miran-44', SHELL = ['/', '/app.js', '/lib.js', '/pricing.js', '/shop.js', '/live.js', '/hosts.js', '/docs.js', '/map.js', '/vendor/leaflet.js', '/vendor/leaflet.css', '/icons.js', '/app.css', '/fonts/vazirmatn.woff2', '/img/logo.webp', '/img/pin.webp', '/img/logo-big.webp', '/img/burger30.webp', '/img/german.webp', '/img/hotdog.webp', '/img/cocktail.webp', '/img/dry-roll.webp', '/img/mortadella-family.webp', '/img/mortadella-roll.webp'];
 const NOTE = 'miran-note';
 self.addEventListener('install', (e) => e.waitUntil(caches.open(C).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x !== C && x !== NOTE).map((x) => caches.delete(x)))).then(() => self.clients.claim())));

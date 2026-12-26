@@ -3,6 +3,7 @@
 //   1. npx wrangler d1 execute miran-backup --remote --json --command "SELECT tbl,page,cols,data FROM parts WHERE snapshot=(SELECT MAX(id) FROM snapshots WHERE done=1) ORDER BY tbl,page" > backup.json
 //   2. node backup/restore.mjs backup.json > restore.sql
 //   3. npx wrangler d1 create <new name>, put its id in wrangler.jsonc, then `d1 migrations apply` and `d1 execute <new name> --remote --file restore.sql`
+//   4. node backup/restore-files.mjs <id of miran-backup> <id of the new database>   (photos and files of messages)
 import fs from 'fs';
 const d = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')), parts = (Array.isArray(d) ? d[0].results : d.results);
 const q = (v) => (v === null ? 'NULL' : typeof v === 'number' ? String(v) : `'${String(v).replace(/'/g, "''")}'`), seen = new Set(), out = ['PRAGMA defer_foreign_keys = true;', 'DROP TRIGGER IF EXISTS products_stock_guard;'];

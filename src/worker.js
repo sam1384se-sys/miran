@@ -27,7 +27,7 @@ const APPROVE = ['sales_manager'];
 const ISSUE = ['accountant'];
 const ROLES = [...OFFICE, ...VISITOR, 'warehouse'], STORE = [...OFFICE, 'warehouse'];
 // The warehouse keeper can only reach stock, the team chat and their own account.
-const STORE_ROUTES = /^(GET \/(bootstrap|stock|unread|messages|batches\/\d+)|POST \/(stock|stock\/count|messages|logout|me\/role))$/;
+const STORE_ROUTES = /^(GET \/(bootstrap|stock|unread|messages|batches\/\d+|files\/\d+\/part)|POST \/(stock|stock\/count|messages|messages\/\d+\/delete|files|files\/\d+\/part|logout|me\/role))$/;
 // A time-limited account may look at everything but not hand out or change access, or its time limit would mean nothing.
 const noTrial = (c) => { if (c.user.trial) throw new Err(403, 'با دسترسی آزمایشی نمی‌شود کد ساخت یا کاربری را تغییر داد.'); };
 const need = (u, roles) => { if (!roles.includes(u.role)) throw new Err(403, 'شما به این بخش دسترسی ندارید.'); };
@@ -96,7 +96,7 @@ const newCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e8
 // Staff keys look like K7QF-2MXP: no look-alike characters, about 40 bits. They work until a manager replaces them.
 const KEYSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 // The accountant works on money and documents only. Everything not listed here answers 403.
-const DESK_ROUTES = /^(GET \/(bootstrap|dashboard|sales|orders|orders\/\d+|docs|docs\/\d+|customers\/\d+|finance|reports|returns|returns\/\d+|messages|unread)|POST \/(orders\/\d+\/(docs|status)|payments|payments\/\d+\/status|expenses|expenses\/\d+\/delete|messages|logout|me\/role))$/;
+const DESK_ROUTES = /^(GET \/(bootstrap|dashboard|sales|orders|orders\/\d+|docs|docs\/\d+|customers\/\d+|finance|reports|returns|returns\/\d+|messages|unread|files\/\d+\/part)|POST \/(orders\/\d+\/(docs|status)|payments|payments\/\d+\/status|expenses|expenses\/\d+\/delete|messages|messages\/\d+\/delete|files|files\/\d+\/part|logout|me\/role))$/;
 const newKey = () => [...crypto.getRandomValues(new Uint8Array(8))].map((x) => KEYSET[x % 32]).join('');
 const cleanKey = (v) => digits(v).toUpperCase().replace(/[^A-Z0-9]/g, '');
 async function issueCode(c, id, table = 'users') {
@@ -197,6 +197,11 @@ const range = (c) => {
   const f = day(c.url.searchParams.get('from')) || '2000-01-01', t = day(c.url.searchParams.get('to')) || '2999-12-31';
   return [f, t];
 };
+// Files in messages: up to 10 MB each, sent and read in parts so one request stays small. All files together must leave room for the rest of the database.
+const FILE_MAX = 10 * 1024 * 1024, FILE_PART = 675000, FILE_ROOM = 300e6;
+const RUNNABLE = /\.(exe|msi|msix|bat|cmd|com|scr|pif|cpl|js|jse|vbs|vbe|wsf|hta|ps1|jar|apk|lnk|reg|url|sh|app|dmg|iso)$/i;
+const FILE_TYPE = /^(image\/(jpeg|png|webp|gif)|application\/(pdf|zip|msword|vnd\.[\w.+-]+)|(audio|video)\/[\w.+-]+|text\/(plain|csv))$/;
+const fileText = (f) => (f.w ? '📷 عکس' : '📎 ' + f.name);
 const SOLD = "o.status IN ('approved','shipped','delivered')";
 const NODOC = '(SELECT COUNT(*) FROM documents d WHERE d.order_id=o.id)<2';
 async function docFull(c, id, where = '1', ...a) {
@@ -321,7 +326,7 @@ const open = {
   },
 };
 
-const TABLES = ['users', 'shop_users', 'products', 'customers', 'orders', 'order_items', 'payments', 'expenses', 'visits', 'messages', 'stock_moves', 'batches', 'order_batches', 'returns', 'return_items', 'promos', 'route_stops', 'settings', 'documents', 'audit'];
+const TABLES = ['users', 'shop_users', 'products', 'customers', 'orders', 'order_items', 'payments', 'expenses', 'visits', 'messages', 'files', 'stock_moves', 'batches', 'order_batches', 'returns', 'return_items', 'promos', 'route_stops', 'settings', 'documents', 'audit'];
 const cols = (t) => (t === 'shop_users' ? 'id,phone,shop,owner,kind,area,address,status,customer_id,visitor_id,created_at' : t === 'users' ? 'id,phone,first,last,role,status,target,created_at' : '*');
 const dbRoutes = {
   async 'GET /db/tables'(c) {
@@ -869,14 +874,17 @@ const routes = {
   // chat
   async 'GET /messages'(c) {
     const ch = await channelFor(c, c.url.searchParams.get('channel')), after = int(c.url.searchParams.get('after') || 0, 'شناسه');
-    const rows = (await all(c.db.prepare(`SELECT m.id,m.user_id,m.body,m.created_at,${NAME} uname,u.role,q.id qid,substr(q.body,1,160) qbody,(SELECT ${NAME} FROM users u WHERE u.id=q.user_id) qname FROM messages m JOIN users u ON u.id=m.user_id LEFT JOIN messages q ON q.id=m.reply_to AND q.channel=m.channel WHERE m.channel=? AND m.id>? ORDER BY m.id DESC LIMIT 100`).bind(ch, after))).reverse();
+    const rows = (await all(c.db.prepare(`SELECT m.id,m.user_id,m.body,m.created_at,m.deleted,${NAME} uname,u.role,f.id fid,f.name fname,f.mime fmime,f.size fsize,f.w fw,f.h fh,f.parts fparts,q.id qid,CASE WHEN q.deleted=1 THEN 'پیام حذف شد' WHEN q.body='' THEN (SELECT CASE WHEN w>0 THEN '📷 عکس' ELSE '📎 '||name END FROM files WHERE id=q.file_id) ELSE substr(q.body,1,160) END qbody,(SELECT ${NAME} FROM users u WHERE u.id=q.user_id) qname FROM messages m JOIN users u ON u.id=m.user_id LEFT JOIN files f ON f.id=m.file_id LEFT JOIN messages q ON q.id=m.reply_to AND q.channel=m.channel WHERE m.channel=? AND m.id>? ORDER BY m.id DESC LIMIT 100`).bind(ch, after))).reverse();
     if (rows.length) await c.db.prepare('INSERT INTO reads VALUES (?,?,?) ON CONFLICT(user_id,channel) DO UPDATE SET last_id=MAX(last_id,excluded.last_id)').bind(c.user.id, ch, rows.at(-1).id).run();
-    return rows;
+    const from = c.url.searchParams.get('from'); if (from === null) return rows;
+    // `from` is the oldest message on the screen: say which of those have been deleted since.
+    const gone = +from ? await all(c.db.prepare('SELECT id FROM messages WHERE channel=? AND deleted=1 AND id>=? ORDER BY id DESC LIMIT 300').bind(ch, int(from, 'شناسه'))) : [];
+    return { rows, gone: gone.map((x) => x.id) };
   },
   async 'GET /unread'(c) {
     const id = c.user.id;
     const r = await c.db.batch([
-      c.db.prepare("SELECT m.channel, COUNT(*) n FROM messages m LEFT JOIN reads r ON r.user_id=?1 AND r.channel=m.channel WHERE m.id>COALESCE(r.last_id,0) AND m.user_id<>?1 AND (m.channel='all' OR m.channel LIKE ?2 OR m.channel LIKE ?3) GROUP BY 1").bind(id, `dm:${id}-%`, `dm:%-${id}`),
+      c.db.prepare("SELECT m.channel, COUNT(*) n FROM messages m LEFT JOIN reads r ON r.user_id=?1 AND r.channel=m.channel WHERE m.id>COALESCE(r.last_id,0) AND m.deleted=0 AND m.user_id<>?1 AND (m.channel='all' OR m.channel LIKE ?2 OR m.channel LIKE ?3) GROUP BY 1").bind(id, `dm:${id}-%`, `dm:%-${id}`),
       c.db.prepare(`SELECT COUNT(*) n, COALESCE(MAX(id),0) last${c.user.role === 'sales_manager' ? ", (SELECT COUNT(*) FROM orders WHERE status='submitted') mine" : ''} FROM orders WHERE source='shop' AND status='submitted'`),
       c.db.prepare('SELECT COUNT(*) OVER () n,id,shop,owner,area FROM shop_users WHERE id>? ORDER BY id DESC LIMIT 1').bind(int(c.url.searchParams.get('shops') || 0, 'شماره')),
       c.db.prepare("SELECT id FROM users WHERE role='sales_manager'"),
@@ -889,9 +897,45 @@ const routes = {
     const re = b.reply_to ? int(b.reply_to, 'پیام', 1) : null;
     // A reply may only quote a message of the same conversation, so private chats never leak into another one.
     if (re && !(await c.db.prepare('SELECT 1 FROM messages WHERE id=? AND channel=?').bind(re, ch).first())) bad('پیامی که به آن پاسخ می‌دهید پیدا نشد.');
-    const body = req(b.body, 'متن پیام', 2000), m = await c.db.prepare('INSERT INTO messages (channel,user_id,body,reply_to) VALUES (?,?,?,?) RETURNING id').bind(ch, c.user.id, body, re).first();
-    tell(c, ch === 'all' ? { roles: ROLES } : { users: ch.slice(3).split('-').map(Number) }, fullName(c.user) + (ch === 'all' ? ' در گروه' : ''), body.slice(0, 200), '#/chat/' + ch);
+    const fid = b.file_id ? int(b.file_id, 'فایل', 1) : null, body = fid ? str(b.body, 2000) : req(b.body, 'متن پیام', 2000);
+    // A file goes with one message only, and only after all of it has arrived.
+    const f = fid && await c.db.prepare('UPDATE files SET ready=1 WHERE id=?1 AND user_id=?2 AND ready=0 AND gone=0 AND parts=(SELECT COUNT(*) FROM file_parts WHERE file_id=?1) RETURNING name,w').bind(fid, c.user.id).first(); if (fid && !f) bad('فایل کامل فرستاده نشد. دوباره بفرستید.');
+    const m = await c.db.prepare('INSERT INTO messages (channel,user_id,body,reply_to,file_id) VALUES (?,?,?,?,?) RETURNING id').bind(ch, c.user.id, body, re, fid).first();
+    tell(c, ch === 'all' ? { roles: ROLES } : { users: ch.slice(3).split('-').map(Number) }, fullName(c.user) + (ch === 'all' ? ' در گروه' : ''), (body || fileText(f)).slice(0, 200), '#/chat/' + ch);
     return m;
+  },
+  // Everyone may delete their own messages; the manager may also delete any message of the group. It disappears for everybody, with its file.
+  async 'POST /messages/:id/delete'(c, _, id) {
+    const m = await c.db.prepare('SELECT m.*,f.name,f.w FROM messages m LEFT JOIN files f ON f.id=m.file_id WHERE m.id=?').bind(id).first(); if (!m) throw new Err(404, 'پیام پیدا نشد.');
+    await channelFor(c, m.channel); if (m.deleted) return { ok: true };
+    const mine = m.user_id === c.user.id; if (!mine && (m.channel !== 'all' || c.user.role !== 'manager' || c.user.trial)) throw new Err(403, 'فقط پیام خودتان را می‌توانید حذف کنید.');
+    await c.db.batch([
+      c.db.prepare("UPDATE messages SET body='',file_id=NULL,deleted=1 WHERE id=?").bind(id),
+      ...(m.file_id ? [c.db.prepare("UPDATE files SET gone=1,name='' WHERE id=?").bind(m.file_id), c.db.prepare('DELETE FROM file_parts WHERE file_id=?').bind(m.file_id)] : []),
+      c.db.prepare("DELETE FROM notices WHERE link=?1 AND body=?2 AND created_at>=?3 AND created_at<=strftime('%Y-%m-%dT%H:%M:%SZ',?3,'+2 minutes')").bind('#/chat/' + m.channel, (m.body || fileText(m)).slice(0, 200), m.created_at),
+      ...(mine ? [] : [log(c, 'حذف پیام همکار', `پیام ${id}`)]),
+    ]);
+    return { ok: true };
+  },
+  async 'POST /files'(c, b) {
+    const name = req(String(b.name ?? '').replace(/[\\/:*?"<>|\u0000-\u001f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' '), 'نام فایل', 120), size = int(b.size, 'حجم فایل', 1);
+    if (size > FILE_MAX) bad('حجم هر فایل حداکثر ۱۰ مگابایت است.'); if (RUNNABLE.test(name)) bad('فایل برنامه را نمی‌شود فرستاد. عکس، سند یا فایل فشرده بفرستید.');
+    await limit(c.db, 'file:' + c.user.id, 80);
+    if ((await c.db.prepare('SELECT COALESCE(SUM(size),0) n FROM files WHERE gone=0').first()).n + size > FILE_ROOM) throw new Err(413, 'فضای فایل‌ها پر شده است. چند فایل قدیمی را از پیام‌ها حذف کنید.');
+    const mime = FILE_TYPE.test(b.mime) ? b.mime : 'application/octet-stream', pic = mime.startsWith('image/');
+    return c.db.prepare('INSERT INTO files (user_id,name,mime,size,w,h,parts) VALUES (?,?,?,?,?,?,?) RETURNING id').bind(c.user.id, name, mime, size, pic ? int(b.w, 'عرض عکس', 0, 20000) : 0, pic ? int(b.h, 'ارتفاع عکس', 0, 20000) : 0, Math.ceil(size / FILE_PART)).first();
+  },
+  async 'POST /files/:id/part'(c, b, id) {
+    const f = await c.db.prepare('SELECT size,parts FROM files WHERE id=? AND user_id=? AND ready=0 AND gone=0').bind(id, c.user.id).first(); if (!f) throw new Err(404, 'فایل پیدا نشد.');
+    const n = int(b.n, 'بخش فایل', 0, f.parts - 1), want = Math.ceil(Math.min(FILE_PART, f.size - n * FILE_PART) / 3) * 4;
+    if (typeof b.data !== 'string' || b.data.length !== want || !/^[A-Za-z0-9+/]+={0,2}$/.test(b.data)) bad('فایل درست نرسید. دوباره بفرستید.');
+    await c.db.prepare('INSERT OR REPLACE INTO file_parts VALUES (?,?,?)').bind(id, n, b.data).run(); return { ok: true };
+  },
+  // Only people who can read the message get its file. It leaves as plain text and the app puts it together, so an uploaded file never runs as a page of this site.
+  async 'GET /files/:id/part'(c, _, id) {
+    const m = await c.db.prepare('SELECT channel FROM messages WHERE file_id=?').bind(id).first(); if (!m) throw new Err(404, 'فایل پیدا نشد یا حذف شده است.');
+    await channelFor(c, m.channel); const r = await c.db.prepare('SELECT data FROM file_parts WHERE file_id=? AND n=?').bind(id, int(c.url.searchParams.get('n') || 0, 'بخش فایل')).first(); if (!r) throw new Err(404, 'فایل پیدا نشد یا حذف شده است.');
+    return new Response(r.data, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'private, max-age=604800, immutable', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" } });
   },
 
   // How safe the data is: last backup copy and the expiry date of the main domain.
@@ -969,6 +1013,8 @@ async function setupFile(request, env, ctx, name) {
 }
 export default {
   async scheduled(event, env, ctx) {
+    // Files that were uploaded but never sent.
+    try { const old = "SELECT id FROM files WHERE gone=0 AND created_at<strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day') AND NOT EXISTS (SELECT 1 FROM messages WHERE file_id=files.id)"; await env.DB.batch([env.DB.prepare(`DELETE FROM file_parts WHERE file_id IN (${old})`), env.DB.prepare(`UPDATE files SET gone=1,name='' WHERE id IN (${old})`)]); } catch (e) { console.error('files', e.stack || e); }
     if (env.BACKUP) try { const r = await snapshot(env); console.log('backup', r.id, r.rows); } catch (e) {
       console.error('backup', e.stack || e); const last = await lastSnapshot(env).catch(() => null);
       if (!last || Date.now() - Date.parse(last.at) > 864e5) await deliver(env, env.DB, 0, { roles: ADMIN }, 'نسخه پشتیبان ساخته نشد', 'یک روز است نسخه تازه‌ای از اطلاعات ذخیره نشده. به مسئول سامانه خبر بدهید.', '#/me', true);

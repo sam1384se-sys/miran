@@ -1,6 +1,6 @@
 // Copies the whole live database into the separate backup database, and watches the expiry date of the main domain.
 // SQLite builds the JSON itself, so the Worker only carries it across and stays inside the free CPU limit.
-const PAGE = 1000, SKIP = ['product_images', 'sessions', 'attempts', 'notices', 'push_subs', 'd1_migrations'];
+const PAGE = 1000, SKIP = ['product_images', 'file_parts', 'sessions', 'attempts', 'notices', 'push_subs', 'd1_migrations'];
 
 export async function snapshot(env) {
   const { DB: db, BACKUP: to } = env, at = new Date().toISOString().slice(0, 19) + 'Z';
@@ -19,6 +19,12 @@ export async function snapshot(env) {
   const have = new Set((await to.prepare("SELECT product_id||'/'||v k FROM images").all()).results.map((x) => x.k));
   const missing = (await db.prepare('SELECT product_id,v FROM product_images').all()).results.filter((x) => !have.has(`${x.product_id}/${x.v}`)).slice(0, 5);
   for (const m of missing) { const x = await db.prepare('SELECT mime,data FROM product_images WHERE product_id=? AND v=?').bind(m.product_id, m.v).first(); if (x) await to.prepare('INSERT OR IGNORE INTO images VALUES (?,?,?,?)').bind(m.product_id, m.v, x.mime, x.data).run(); }
+  // Files of messages: each part once, a few per run, newest runs catch up. What was deleted by its sender leaves the backup too.
+  const last = await to.prepare('SELECT COALESCE(MAX(file_id),0) f FROM file_parts').first(), got = (await to.prepare('SELECT n FROM file_parts WHERE file_id=?').bind(last.f).all()).results.map((x) => x.n);
+  const next = (await db.prepare('SELECT p.file_id,p.n FROM file_parts p JOIN files f ON f.id=p.file_id WHERE f.ready=1 AND f.gone=0 AND (p.file_id>?1 OR (p.file_id=?1 AND p.n NOT IN (SELECT value FROM json_each(?2)))) ORDER BY p.file_id,p.n LIMIT 8').bind(last.f, JSON.stringify(got)).all()).results;
+  for (const m of next) { const x = await db.prepare('SELECT data FROM file_parts WHERE file_id=? AND n=?').bind(m.file_id, m.n).first(); if (x) await to.prepare('INSERT OR IGNORE INTO file_parts VALUES (?,?,?)').bind(m.file_id, m.n, x.data).run(); }
+  const gone = JSON.stringify((await db.prepare('SELECT id FROM files WHERE gone=1 LIMIT 500').all()).results.map((x) => x.id));
+  if (gone !== '[]') { await to.prepare('DELETE FROM file_parts WHERE file_id IN (SELECT value FROM json_each(?))').bind(gone).run(); await db.prepare('UPDATE files SET gone=2 WHERE id IN (SELECT value FROM json_each(?))').bind(gone).run(); }
   // Finished only now, so a copy that broke half-way is never taken for a good one. Kept: the last eight, and the last of each day for three weeks.
   await to.prepare('UPDATE snapshots SET done=1,rows=? WHERE id=?').bind(rows, id).run();
   await to.prepare(`DELETE FROM snapshots WHERE id NOT IN (SELECT id FROM snapshots WHERE done=1 ORDER BY id DESC LIMIT 8) AND id NOT IN (SELECT MAX(id) FROM snapshots WHERE done=1 AND at>strftime('%Y-%m-%dT%H:%M:%SZ','now','-21 days') GROUP BY substr(at,1,10))`).run();

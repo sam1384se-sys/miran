@@ -1,4 +1,4 @@
-import { h, icon, playMenu, $, $$, num, money, short, latin, norm, fdate, fday, fnum, fweek, ftime, fdt, today, g2j, monthStart, j2g, dateField, read, stretch, uid, toast, csv, save, geo, inApp, installBox, guideBox, saveGuide, hero, monthAt, fmonth } from './lib.js';
+import { h, icon, playMenu, $, $$, num, money, short, latin, norm, fdate, fday, fnum, fweek, ftime, fdt, today, g2j, monthStart, j2g, dateField, read, stretch, uid, toast, csv, save, geo, inApp, installBox, guideBox, saveGuide, saveFile, b64, hero, monthAt, fmonth } from './lib.js';
 import { DOC, docView } from './docs.js';
 import { priceCart } from './pricing.js';
 import { shopPortal } from './shop.js';
@@ -325,7 +325,7 @@ const PAGE = {
     const room = (ch, t, sub) => h`<a class="item room" href="#/chat/${ch}" ${S.arg === ch ? h`aria-current="true"` : ''}>${icon(ch === 'all' ? 'users' : 'me')}<span class="grow"><b>${t}</b><span>${sub}</span></span>${S.unread[ch] ? h`<span class="badge">${num(S.unread[ch])}</span>` : ''}</a>`;
     const cur = S.arg === 'all' ? 'گروه میران' : others.find((u) => dm(u.id) === S.arg); const title = typeof cur === 'string' ? cur : cur && uname(cur);
     return h`${S.arg ? '' : head('پیام‌ها', is(APPROVE) ? 'گروه و پیام خصوصی همکاران' : 'در گروه بنویسید یا به مدیر فروش پیام خصوصی بدهید.')}<div class="chat ${S.arg ? 'open' : ''}"><div class="list rooms">${room('all', 'گروه میران', 'همه همکاران')}${others.map((u) => room(dm(u.id), uname(u), ROLE[u.role]))}</div>
-    <section class="card talk">${title ? h`<div class="dh"><a class="ic" href="#/chat" aria-label="برگشت">${icon('back')}</a><h2>${title}${cur?.role ? h` <span class="tag">${ROLE[cur.role]}</span>` : ''}</h2></div><div class="msgs" aria-live="polite"></div><div id="replybar">${replyBar()}</div><div id="emoji" hidden></div><form class="say" data-form="say"><button type="button" class="ic" data-do="emojiOpen" aria-label="شکلک" aria-expanded="false" aria-controls="emoji">${icon('smile')}</button><label class="f"><input name="body" maxlength="2000" placeholder="پیام بنویسید" aria-label="متن پیام" autocomplete="off" enterkeyhint="send"></label><button class="btn pri" aria-label="ارسال">${icon('send')}</button></form>` : empty('chat', 'یک گفتگو را انتخاب کنید.')}</section></div>`;
+    <section class="card talk">${title ? h`<div class="dh"><a class="ic" href="#/chat" aria-label="برگشت">${icon('back')}</a><h2>${title}${cur?.role ? h` <span class="tag">${ROLE[cur.role]}</span>` : ''}</h2></div><div class="msgs" aria-live="polite"></div><div id="replybar">${replyBar()}</div><div id="attbar">${attBar()}</div><div id="emoji" hidden></div><div id="attach" hidden><button type="button" class="btn" data-do="attPic">${icon('image')}عکس</button><button type="button" class="btn" data-do="attDoc">${icon('file')}فایل و سند</button><input type="file" id="att-pic" accept="image/*" ${globalThis.MiranApp ? '' : 'multiple'} hidden><input type="file" id="att-doc" ${globalThis.MiranApp ? '' : 'multiple'} hidden></div><form class="say" data-form="say"><button type="button" class="ic" data-do="emojiOpen" aria-label="شکلک" aria-expanded="false" aria-controls="emoji">${icon('smile')}</button><button type="button" class="ic" data-do="attOpen" aria-label="فرستادن عکس یا فایل" aria-expanded="false" aria-controls="attach">${icon('clip')}</button><label class="f"><input name="body" maxlength="2000" placeholder="پیام بنویسید" aria-label="متن پیام" autocomplete="off" enterkeyhint="send"></label><button class="btn pri" aria-label="ارسال">${icon('send')}<img src="/img/logo.webp" alt=""></button></form>` : empty('chat', 'یک گفتگو را انتخاب کنید.')}</section></div>`;
   },
 
   route() {
@@ -477,7 +477,77 @@ const setReply = (x) => { S.reply = x; const b = $('#replybar'); if (b) b.innerH
 function emojiPanel(on) {
   const p = $('#emoji'), b = $('[data-do=emojiOpen]'); if (!p) return;
   if (on) { const last = store.get('emoji') || []; p.innerHTML = h`${[...(last.length ? [['اخیر', last]] : []), ...EMOJI].map(([t, l]) => h`<h3>${t}</h3><div>${l.map((x) => h`<button type="button" data-do="emoji" data-e="${x}">${x}</button>`)}</div>`)}`; p.scrollTop = 0; }
-  p.hidden = !on; b.setAttribute('aria-expanded', on); const m = $('.msgs'); if (on && m) m.scrollTop = m.scrollHeight;
+  p.hidden = !on; b.setAttribute('aria-expanded', on); if (on) attPanel(false); const m = $('.msgs'); if (on && m) m.scrollTop = m.scrollHeight;
+}
+function attPanel(on) { const p = $('#attach'); if (!p) return; p.hidden = !on; $('[data-do=attOpen]').setAttribute('aria-expanded', on); if (on) emojiPanel(false); }
+
+// ---------- files in messages ----------
+const FILE_MAX = 10 * 1024 * 1024, FILE_PART = 675000, RUNNABLE = /\.(exe|msi|msix|bat|cmd|com|scr|pif|cpl|js|jse|vbs|vbe|wsf|hta|ps1|jar|apk|lnk|reg|url|sh|app|dmg|iso)$/i;
+const fsize = (n) => (n < 1048576 ? `${num(Math.max(1, Math.round(n / 1024)))} کیلوبایت` : `${num(Math.round(n / 104857.6) / 10)} مگابایت`);
+const ext = (n) => (/\.([A-Za-z0-9]{1,5})$/.exec(n)?.[1] || 'file').toUpperCase();
+const atts = () => (S.att && S.att.ch === S.arg ? S.att.l : []);
+const attBar = () => (atts().length ? h`<div class="atts">${atts().map((x) => h`<div class="att" data-a="${x.key}">${x.url ? h`<img src="${x.url}" alt="">` : icon('file')}<span><bdi>${x.name}</bdi><small>${fsize(x.blob.size)}</small></span><button type="button" class="ic" data-do="attOff" data-a="${x.key}" aria-label="برداشتن ${x.name}">${icon('x')}</button><i></i></div>`)}</div>` : '');
+const drawAtts = () => { const b = $('#attbar'); if (b) b.innerHTML = attBar(); };
+/** Photos are made smaller so they go fast on a weak connection; what cannot be read as a photo goes as it is. */
+async function photo(file) {
+  if (file.type === 'image/gif') { const g = await createImageBitmap(file).catch(() => null); return g ? { blob: file, w: g.width, h: g.height } : { blob: file, w: 0, h: 0 }; }
+  const u = URL.createObjectURL(file), i = new Image(); i.src = u;
+  try {
+    await i.decode(); const k = Math.min(1, 1600 / Math.max(i.naturalWidth, i.naturalHeight)), w = Math.max(1, Math.round(i.naturalWidth * k)), ht = Math.max(1, Math.round(i.naturalHeight * k));
+    if (k === 1 && file.size < 4e5 && /png|webp/.test(file.type)) return { blob: file, w, h: ht };
+    const c = document.createElement('canvas'); c.width = w; c.height = ht; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, ht); x.drawImage(i, 0, 0, w, ht);
+    const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', .82)); if (!blob) throw 0; return { blob, w, h: ht, name: file.name.replace(/\.[^.]*$/, '') + '.jpg' };
+  } catch { return { blob: file, w: 0, h: 0 }; } finally { URL.revokeObjectURL(u); }
+}
+async function addFiles(list, pics) {
+  const ch = S.arg; if (!list.length || !ch) return; attPanel(false); if (S.att?.ch !== ch) S.att = { ch, l: [] };
+  for (const f of list) {
+    if (S.att.l.length >= 10) { toast('هر بار حداکثر ۱۰ فایل.', 'bad'); break; }
+    if (RUNNABLE.test(f.name)) { toast(`«${f.name}» فایل برنامه است و فرستاده نمی‌شود.`, 'bad'); continue; }
+    const p = pics && f.type.startsWith('image/') ? await photo(f) : { blob: f, w: 0, h: 0 };
+    if (!p.blob.size) { toast(`«${f.name}» خالی است.`, 'bad'); continue; }
+    if (p.blob.size > FILE_MAX) { toast(`«${f.name}» بزرگ‌تر از ۱۰ مگابایت است.`, 'bad'); continue; }
+    if (S.att?.ch !== ch) return; S.att.l.push({ key: uid(), name: p.name || f.name, blob: p.blob, mime: p.blob.type, w: p.w, h: p.h, url: p.w ? URL.createObjectURL(p.blob) : '', sent: 0 });
+  }
+  drawAtts(); $('.say [name=body]')?.focus();
+}
+/** Sends one file in parts. After a lost connection the next try goes on from the part that was missing. */
+async function upload(x) {
+  const bar = (p) => $(`.att[data-a="${x.key}"]`)?.style.setProperty('--p', p); bar(.04);
+  if (!x.id) x.id = (await api('/files', { name: x.name, size: x.blob.size, mime: x.mime, w: x.w, h: x.h })).id;
+  const n = Math.ceil(x.blob.size / FILE_PART);
+  for (; x.sent < n; x.sent++) { await api(`/files/${x.id}/part`, { n: x.sent, data: await b64(x.blob.slice(x.sent * FILE_PART, (x.sent + 1) * FILE_PART)) }); bar((x.sent + 1) / n); }
+  return x.id;
+}
+const got = new Map();
+/** The content of a file, put together from its parts and kept while the app is open. */
+function getFile(d, on) {
+  if (!got.has(d.f)) got.set(d.f, (async () => {
+    const l = []; for (let n = 0; n < +d.n; n++) { const r = await fetch(`/api/files/${d.f}/part?n=${n}`).catch(() => { throw new Error('اینترنت وصل نیست.'); }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'فایل گرفته نشد.'); const s = atob(await r.text()), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); l.push(u); on?.((n + 1) / d.n); }
+    const blob = new Blob(l, { type: d.t }); return { blob, url: URL.createObjectURL(blob) };
+  })().catch((e) => { got.delete(d.f); throw e; }));
+  return got.get(d.f);
+}
+const dropFile = (id) => { got.get(id)?.then((x) => URL.revokeObjectURL(x.url), () => {}); got.delete(id); };
+const seen = globalThis.IntersectionObserver && new IntersectionObserver((l) => { for (const e of l) if (e.isIntersecting) { seen.unobserve(e.target); const b = e.target; getFile(b.dataset).then((x) => { $('img', b).src = x.url; b.classList.add('ok'); }, () => b.classList.add('no')); } }, { rootMargin: '300px' });
+const showPhotos = (box) => $$('.ph:not([data-seen])', box).forEach((b) => { b.dataset.seen = 1; seen?.observe(b); });
+const fdata = (m) => h`data-f="${m.fid}" data-n="${m.fparts}" data-t="${m.fmime}" data-name="${m.fname}"`;
+const fileView = (m) => { if (!m.fid) return ''; if (!m.fw) return h`<button class="fl" data-do="fileGet" ${fdata(m)}><span class="fx">${icon('file')}<small>${ext(m.fname)}</small></span><span><bdi>${m.fname}</bdi><small data-s>${fsize(m.fsize)}</small></span>${icon('down')}</button>`; const w = Math.max(90, Math.round(Math.min(260, m.fw, 320 * m.fw / m.fh))); return h`<button class="ph" data-do="photo" ${fdata(m)} aria-label="دیدن عکس" style="width:min(${w}px,54vw);aspect-ratio:${m.fw}/${m.fh}"><img alt="${m.fname}"></button>`; };
+const when = (m) => (m.created_at.slice(0, 10) === new Date().toISOString().slice(0, 10) ? ftime(m.created_at) : fdt(m.created_at));
+function bubble(m) {
+  const mine = m.user_id === S.me.id, who = h`<b>${m.uname}<span class="tag">${ROLE[m.role]}</span></b>`;
+  if (m.deleted) return h`<div class="m gone ${mine ? 'me' : ''}" data-mid="${m.id}">${who}<div class="tx">${icon('trash')}پیام حذف شد</div><time>${when(m)}</time></div>`;
+  const del = mine || (S.arg === 'all' && S.me.role === 'manager');
+  return h`<div class="m ${mine ? 'me' : ''} ${del ? 'mdel' : ''}" data-mid="${m.id}">${who}${m.qid ? h`<button class="q" data-do="quoteGo" data-id="${m.qid}">${quote(m.qname, m.qbody)}</button>` : ''}${fileView(m)}${m.body ? h`<div class="${onlyEmoji(m.body) ? 'tx big' : 'tx'}">${m.body}</div>` : ''}${REQ.test(m.body) && S.me.role !== 'warehouse' ? h`<button class="btn sm" data-do="order" data-id="${latin(REQ.exec(m.body)[1]).replace(/\D/g, '')}">${icon('orders')}دیدن سفارش</button>` : ''}<span class="mb">${del ? h`<button class="ic rm" data-do="msgDel" aria-label="حذف پیام">${icon('trash')}</button>` : ''}<button class="ic re" data-do="reply" data-name="${m.uname}" aria-label="پاسخ به ${m.uname}">${icon('reply')}</button></span><time>${when(m)}</time></div>`;
+}
+/** Messages that somebody deleted turn into one grey line, also where they were quoted. */
+function goneMsgs(ids) {
+  for (const id of ids) {
+    if (S.reply?.id === id) setReply(null);
+    for (const q of $$(`.msgs .q[data-id="${id}"] span`)) q.textContent = 'پیام حذف شد';
+    const m = $(`.msgs .m[data-mid="${id}"]:not(.gone)`); if (!m) continue; const f = $('[data-f]', m); if (f) dropFile(f.dataset.f);
+    m.classList.remove('fresh', 'mdel'); m.classList.add('gone'); for (const x of [...m.children]) if (!x.matches('b,time')) x.remove(); $('time', m).insertAdjacentHTML('beforebegin', h`<div class="tx">${icon('trash')}پیام حذف شد</div>`);
+  }
 }
 const stopChat = () => { clearInterval(chatT); chatT = null; };
 function startChat() { stopChat(); if (!S.arg || !$('.msgs')) return; chatLast = 0; pull(); chatT = setInterval(() => document.hidden || pull(), 5000); }
@@ -493,11 +563,12 @@ function arrive(l, first) {
 async function pull() {
   if (pulling) { pullAgain = true; return; } pulling = true; const ch = S.arg, box = $('.msgs');
   try {
-    const l = await api(`/messages?channel=${ch}&after=${chatLast}`); if (S.arg !== ch || !box?.isConnected) return;
+    const { rows: l, gone } = await api(`/messages?channel=${ch}&after=${chatLast}&from=${$('.m', box)?.dataset.mid || 0}`); if (S.arg !== ch || !box?.isConnected) return;
+    goneMsgs(gone);
     if (!l.length) { if (!chatLast && !box.children.length) box.innerHTML = h`<p class="mute" data-none>هنوز پیامی نیست. اولین پیام را بفرستید.</p>`; return; }
     $('[data-none]', box)?.remove(); const first = !chatLast; chatLast = l.at(-1).id;
     const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-    box.insertAdjacentHTML('beforeend', h`${l.map((m) => h`<div class="m ${m.user_id === S.me.id ? 'me' : ''}" data-mid="${m.id}"><b>${m.uname}<span class="tag">${ROLE[m.role]}</span></b>${m.qid ? h`<button class="q" data-do="quoteGo" data-id="${m.qid}">${quote(m.qname, m.qbody)}</button>` : ''}<div class="${onlyEmoji(m.body) ? 'tx big' : 'tx'}">${m.body}</div>${REQ.test(m.body) && S.me.role !== 'warehouse' ? h`<button class="btn sm" data-do="order" data-id="${latin(REQ.exec(m.body)[1]).replace(/\D/g, '')}">${icon('orders')}دیدن سفارش</button>` : ''}<button class="ic re" data-do="reply" data-name="${m.uname}" aria-label="پاسخ به ${m.uname}">${icon('reply')}</button><time>${m.created_at.slice(0, 10) === new Date().toISOString().slice(0, 10) ? ftime(m.created_at) : fdt(m.created_at)}</time></div>`)}`);
+    box.insertAdjacentHTML('beforeend', h`${l.map(bubble)}`); showPhotos(box);
     if (stick || first || l.at(-1).user_id === S.me.id) box.scrollTop = box.scrollHeight;
     arrive([...box.children].slice(-Math.min(l.length, 10)), first);
     if (S.unread[ch]) { delete S.unread[ch]; badges(); }
@@ -518,9 +589,14 @@ const A = {
   qSend: async () => { await flush(false); if (S.me) { close(); render(); } },
   qDel: async (b) => { if (await ask('حذف از صف', 'این مورد هنوز به سرور نرسیده و با حذف از بین می‌رود.', 'حذف')) { store.set(qk(), queue().filter((x) => x.body.uid !== b.dataset.id)); render(); A.queue(); } },
   cat: (b) => { S.cat = b.dataset.c; render(); }, status: (b) => { S.status = b.dataset.s; go(); }, tab: (b) => { S.status = b.dataset.s; render(); },
-  reply: (b) => { const m = b.closest('.m'); setReply({ ch: S.arg, id: +m.dataset.mid, name: b.dataset.name, body: $('.tx', m).textContent.slice(0, 160) }); emojiPanel(false); $('.say [name=body]').focus(); },
+  reply: (b) => { const m = b.closest('.m'); setReply({ ch: S.arg, id: +m.dataset.mid, name: b.dataset.name, body: ($('.tx', m)?.textContent || ($('.ph', m) ? '📷 عکس' : '📎 ' + $('.fl', m).dataset.name)).slice(0, 160) }); emojiPanel(false); $('.say [name=body]').focus(); },
   replyOff: () => { setReply(null); $('.say [name=body]').focus(); },
   quoteGo: (b) => { const m = $(`.msgs [data-mid="${b.dataset.id}"]`); if (!m) return toast('این پیام قدیمی‌تر است و اینجا باز نیست.', 'bad'); m.scrollIntoView({ block: 'center', behavior: 'smooth' }); m.classList.remove('flash'); void m.offsetWidth; m.classList.add('flash'); },
+  attOpen: () => attPanel($('#attach').hidden), attPic: () => $('#att-pic').click(), attDoc: () => $('#att-doc').click(),
+  attOff: (b) => { const x = atts().find((y) => y.key === b.dataset.a); if (!x) return; if (x.busy) return toast('این فایل در حال ارسال است.', 'bad'); if (x.url) URL.revokeObjectURL(x.url); S.att.l = S.att.l.filter((y) => y !== x); drawAtts(); },
+  photo: async (b) => { const x = await getFile(b.dataset), i = $('img', b); if (!i.src) i.src = x.url; b.classList.add('ok'); b.classList.remove('no'); sheet('عکس', h`<img class="full" src="${x.url}" alt="${b.dataset.name}"><div class="df"><button class="btn navy" data-do="fileGet" data-f="${b.dataset.f}" data-n="${b.dataset.n}" data-t="${b.dataset.t}" data-name="${b.dataset.name}">${icon('down')}ذخیره عکس</button></div>`, 'lg'); },
+  fileGet: async (b) => { const s = $('[data-s]', b), old = s?.textContent; try { const { blob } = await getFile(b.dataset, (p) => { if (s) s.textContent = `در حال گرفتن… ${num(Math.round(p * 100))}٪`; }); await saveFile(new File([blob], b.dataset.name, { type: b.dataset.t })); } finally { if (s) s.textContent = old; } },
+  msgDel: async (b) => { const id = +b.closest('.m').dataset.mid; if (!await ask('حذف پیام', 'این پیام برای همه حذف می‌شود و دیگر برنمی‌گردد.', 'حذف')) return; await api(`/messages/${id}/delete`, {}); goneMsgs([id]); },
   emojiOpen: () => { const on = $('#emoji').hidden; if (on) $('.say [name=body]').blur(); emojiPanel(on); },
   // The keyboard stays closed on phones while picking, so the caret position is kept by hand.
   emoji: (b) => { const f = $('.say [name=body]'), x = b.dataset.e, s = f.selectionStart ?? f.value.length, e = f.selectionEnd ?? s; if (f.value.length + x.length > 2000) return; f.setRangeText(x, s, e, 'end'); store.set('emoji', [x, ...(store.get('emoji') || []).filter((y) => y !== x)].slice(0, 16)); },
@@ -652,7 +728,16 @@ const SUB = {
   async ret(d, f) { needCust(d); const items = $$('.rl', f).map((r) => { const v = (k) => $(`[data-k=${k}]`, r), q = +latin(v('qty').value).replace(/[^\d.]/g, ''); if (!(q > 0)) throw new Error('مقدار همه ردیف‌ها را وارد کنید.'); return { product_id: +v('product_id').value, qty: q, reason: v('reason').value, batch_id: +v('batch_id').value || null, sellable: v('sellable').checked }; }); await done(await send('/returns', { ...d, items, uid: f.dataset.uid }, 'مرجوعی ' + S.customers.find((c) => c.id === +d.customer_id)?.shop), 'مرجوعی ثبت شد.'); },
   async retOk(d, f) { await done(await api(`/returns/${f.dataset.id}/status`, { status: 'approved', items: $$('.rl', f).map((r) => ({ id: +r.dataset.id, price: latin($('[data-k=price]', r).value).replace(/\D/g, '') || '0', sellable: $('[data-k=sellable]', r).checked })) }), 'مرجوعی تأیید شد.'); },
   async user(d) { await done(await api('/users/' + d.id, d), 'کاربر ذخیره شد.'); },
-  async say(d, f) { if (!d.body) return; const go = $('.btn', f); go.classList.remove('fly'); void go.offsetWidth; go.classList.add('fly'); const ch = S.arg, re = S.reply?.ch === ch ? S.reply.id : undefined, panel = !$('#emoji').hidden; await api('/messages', { channel: ch, body: d.body, reply_to: re }); if (S.reply?.id === re) setReply(null); f.reset(); if (panel) emojiPanel(false); else f.elements.body.focus(); await pull(); },
+  // The paper plane flies off, the brand takes its place while the message is on its way, and then the plane is back.
+  async say(d, f) {
+    const ch = S.arg, l = [...atts()]; if (!d.body && !l.length) return; const go = $('.btn', f), panel = !$('#emoji').hidden, t0 = Date.now(); go.classList.remove('fly', 'sent'); void go.offsetWidth; go.classList.add('fly'); go.dataset.t = t0;
+    const post = async (body, file_id) => { const re = S.reply?.ch === ch ? S.reply.id : undefined; await api('/messages', { channel: ch, body, reply_to: re, file_id }); if (S.reply && S.reply.id === re) setReply(null); if (body && f.elements.body.value.trim() === body) f.reset(); };
+    try {
+      if (!l.length) await post(d.body);
+      let body = d.body; for (const x of l) { x.busy = true; try { await post(body, await upload(x)); } catch (e) { if (e.status === 400 || e.status === 404) Object.assign(x, { id: 0, sent: 0 }); throw e; } finally { x.busy = false; } body = ''; if (x.url) URL.revokeObjectURL(x.url); if (S.att) S.att.l = S.att.l.filter((y) => y !== x); drawAtts(); if (S.arg === ch) pull(); }
+      attPanel(false); if (panel) emojiPanel(false); else f.elements.body.focus(); await pull(); setTimeout(() => { if (go.dataset.t !== String(t0)) return; go.classList.add('sent'); setTimeout(() => go.dataset.t === String(t0) && go.classList.remove('fly', 'sent'), 450); }, Math.max(0, 1300 - (Date.now() - t0)));
+    } catch (e) { go.classList.remove('fly'); throw e; }
+  },
   async dblogin(d) { await api('/db/login', d); dbConsole(); },
 };
 document.addEventListener('click', async (e) => {
@@ -672,7 +757,8 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const t = e.target;
-  if (t.id === 'salesM') pickMonth(t.value);
+  if (t.id === 'att-pic' || t.id === 'att-doc') { const l = [...t.files]; t.value = ''; addFiles(l, t.id === 'att-pic'); }
+  else if (t.id === 'salesM') pickMonth(t.value);
   else if (t.id === 'asRole') asRole(t.value);
   else if (t.matches('[data-qty]')) { syncCart(openCart()); setQty(t.dataset.qty, +latin(t.value).replace(/[^\d.]/g, '')); setTimeout(drawCart); }
   else if (t.name === 'pay_method' && t.closest('[data-form=order]')) { const auto = ['', '0', String(S.cash)].includes(String(S.cart.discount)); syncCart(t.form); if (auto) { S.cart.discount = t.value === 'نقد' && S.cash ? String(S.cash) : ''; saveCart(); } drawCart(); }
@@ -684,6 +770,12 @@ document.addEventListener('change', (e) => {
   if (t.matches('[data-area]') && t.value) { const a = S.customers.filter((c) => c.area === t.value && !S.re.includes(c.id)); S.re.push(...a.map((c) => c.id)); toast(`${num(a.length)} مشتری اضافه شد.`); routeSheet(); }
   if (t.name === 'method') $('[data-due]', t.form).hidden = t.value !== 'چک';
 });
+// On a computer a file can also be dropped on the conversation, and a copied picture pasted into it.
+const talking = () => S.me && S.page === 'chat' && S.arg && $('.say') && !document.querySelector('dialog[open]');
+document.addEventListener('paste', (e) => { const l = [...(e.clipboardData?.files || [])]; if (!talking() || !l.length || e.clipboardData.types.includes('text/plain')) return; e.preventDefault(); addFiles(l, true); });
+document.addEventListener('dragover', (e) => { if (talking() && e.dataTransfer?.types.includes('Files')) { e.preventDefault(); $('.talk').classList.add('drop'); } });
+for (const n of ['dragleave', 'drop']) document.addEventListener(n, (e) => { if (n === 'drop' || !e.relatedTarget) $('.talk')?.classList.remove('drop'); });
+document.addEventListener('drop', (e) => { if (!e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); if (talking()) addFiles([...e.dataTransfer.files], true); });
 addEventListener('hashchange', go); addEventListener('online', poll); document.addEventListener('visibilitychange', poll);
 
 const twin = (s) => S.customers.find((c) => c.id !== s.customer_id && latin(c.phone).replace(/\D/g, '') === s.phone);

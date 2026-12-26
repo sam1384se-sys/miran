@@ -103,18 +103,20 @@ export function csv(name, head, rows) {
   save(name + '.csv', '\ufeff' + [head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n'), 'text/csv');
 }
 export function save(name, text, type) { if (globalThis.MiranApp) return MiranApp.save(name, text, type.split(';')[0]); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+/** Blob or piece of one as base64 text. */
+export const b64 = (f) => new Promise((ok, no) => { const x = new FileReader(); x.onload = () => ok(x.result.slice(x.result.indexOf(',') + 1)); x.onerror = () => no(new Error('فایل خوانده نشد.')); x.readAsDataURL(f); });
+/** Hands a finished file to the person: the Android program's own save window, the share sheet of an iPhone home-screen app, or a download. */
+export async function saveFile(f) {
+  if (globalThis.MiranApp) { if (!MiranApp.saveData) throw new Error('برای گرفتن فایل، نسخه تازه برنامه را نصب کنید یا سایت را در مرورگر گوشی باز کنید.'); return MiranApp.saveData(f.name, await b64(f), f.type); }
+  if (navigator.standalone === true && navigator.canShare?.({ files: [f] })) { try { return await navigator.share({ files: [f] }); } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
 /** The PDF guide: saved by the Android program itself, through the share sheet on an iPhone, as a download elsewhere. */
 export async function saveGuide(b, shop) {
   const name = shop ? 'miran-guide-shop.pdf' : 'miran-guide.pdf', type = 'application/pdf'; b.disabled = true;
   try {
     const r = await fetch('/api/guide' + (shop ? '?shop' : '')).catch(() => { throw new Error('اینترنت وصل نیست.'); }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'راهنما گرفته نشد. دوباره بزنید.');
-    const f = new File([await r.blob()], name, { type });
-    if (globalThis.MiranApp) {
-      if (!MiranApp.saveData) throw new Error('برای گرفتن راهنما، نسخه تازه برنامه را نصب کنید یا سایت را در مرورگر گوشی باز کنید.');
-      const u = await new Promise((ok) => { const x = new FileReader(); x.onload = () => ok(x.result); x.readAsDataURL(f); }); return MiranApp.saveData(name, u.slice(u.indexOf(',') + 1), type);
-    }
-    if (navigator.standalone === true && navigator.canShare?.({ files: [f] })) { try { return await navigator.share({ files: [f] }); } catch (e) { if (e.name === 'AbortError') return; } }
-    const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    await saveFile(new File([await r.blob()], name, { type }));
   } catch (e) { toast(e.message, 'bad'); } finally { b.disabled = false; }
 }
 export const guideBox = (shop) => h`<h2>راهنمای کامل (PDF)</h2><p>${shop ? 'ثبت‌نام، سفارش، پیگیری و نصب برنامه، با عکس.' : 'همه بخش‌ها و همه نقش‌ها، قدم به قدم و با عکس.'}</p><button type="button" class="btn navy" data-do="guide" ${shop ? h`data-shop="1"` : ''}>${icon('down')}گرفتن راهنما</button>`;
