@@ -874,7 +874,7 @@ const routes = {
   // chat
   async 'GET /messages'(c) {
     const ch = await channelFor(c, c.url.searchParams.get('channel')), after = int(c.url.searchParams.get('after') || 0, 'شناسه');
-    const rows = (await all(c.db.prepare(`SELECT m.id,m.user_id,m.body,m.created_at,m.deleted,${NAME} uname,u.role,f.id fid,f.name fname,f.mime fmime,f.size fsize,f.w fw,f.h fh,f.parts fparts,q.id qid,CASE WHEN q.deleted=1 THEN 'پیام حذف شد' WHEN q.body='' THEN (SELECT CASE WHEN w>0 THEN '📷 عکس' ELSE '📎 '||name END FROM files WHERE id=q.file_id) ELSE substr(q.body,1,160) END qbody,(SELECT ${NAME} FROM users u WHERE u.id=q.user_id) qname FROM messages m JOIN users u ON u.id=m.user_id LEFT JOIN files f ON f.id=m.file_id LEFT JOIN messages q ON q.id=m.reply_to AND q.channel=m.channel WHERE m.channel=? AND m.id>? ORDER BY m.id DESC LIMIT 100`).bind(ch, after))).reverse();
+    const rows = (await all(c.db.prepare(`SELECT m.id,m.user_id,m.body,m.created_at,${NAME} uname,u.role,f.id fid,f.name fname,f.mime fmime,f.size fsize,f.w fw,f.h fh,f.parts fparts,q.id qid,CASE WHEN q.body='' THEN (SELECT CASE WHEN w>0 THEN '📷 عکس' ELSE '📎 '||name END FROM files WHERE id=q.file_id) ELSE substr(q.body,1,160) END qbody,(SELECT ${NAME} FROM users u WHERE u.id=q.user_id) qname FROM messages m JOIN users u ON u.id=m.user_id LEFT JOIN files f ON f.id=m.file_id LEFT JOIN messages q ON q.id=m.reply_to AND q.channel=m.channel AND q.deleted=0 WHERE m.channel=? AND m.deleted=0 AND m.id>? ORDER BY m.id DESC LIMIT 100`).bind(ch, after))).reverse();
     if (rows.length) await c.db.prepare('INSERT INTO reads VALUES (?,?,?) ON CONFLICT(user_id,channel) DO UPDATE SET last_id=MAX(last_id,excluded.last_id)').bind(c.user.id, ch, rows.at(-1).id).run();
     const from = c.url.searchParams.get('from'); if (from === null) return rows;
     // `from` is the oldest message on the screen: say which of those have been deleted since.
@@ -896,7 +896,7 @@ const routes = {
     const ch = await channelFor(c, b.channel);
     const re = b.reply_to ? int(b.reply_to, 'پیام', 1) : null;
     // A reply may only quote a message of the same conversation, so private chats never leak into another one.
-    if (re && !(await c.db.prepare('SELECT 1 FROM messages WHERE id=? AND channel=?').bind(re, ch).first())) bad('پیامی که به آن پاسخ می‌دهید پیدا نشد.');
+    if (re && !(await c.db.prepare('SELECT 1 FROM messages WHERE id=? AND channel=? AND deleted=0').bind(re, ch).first())) bad('پیامی که به آن پاسخ می‌دهید پیدا نشد.');
     const fid = b.file_id ? int(b.file_id, 'فایل', 1) : null, body = fid ? str(b.body, 2000) : req(b.body, 'متن پیام', 2000);
     // A file goes with one message only, and only after all of it has arrived.
     const f = fid && await c.db.prepare('UPDATE files SET ready=1 WHERE id=?1 AND user_id=?2 AND ready=0 AND gone=0 AND parts=(SELECT COUNT(*) FROM file_parts WHERE file_id=?1) RETURNING name,w').bind(fid, c.user.id).first(); if (fid && !f) bad('فایل کامل فرستاده نشد. دوباره بفرستید.');
@@ -904,7 +904,7 @@ const routes = {
     tell(c, ch === 'all' ? { roles: ROLES } : { users: ch.slice(3).split('-').map(Number) }, fullName(c.user) + (ch === 'all' ? ' در گروه' : ''), (body || fileText(f)).slice(0, 200), '#/chat/' + ch);
     return m;
   },
-  // Everyone may delete their own messages; the manager may also delete any message of the group. It disappears for everybody, with its file.
+  // Everyone may delete their own messages; the manager may also delete any message of the group. It disappears for everybody without a trace, with its file; only an empty row stays, so open screens learn that it is gone.
   async 'POST /messages/:id/delete'(c, _, id) {
     const m = await c.db.prepare('SELECT m.*,f.name,f.w FROM messages m LEFT JOIN files f ON f.id=m.file_id WHERE m.id=?').bind(id).first(); if (!m) throw new Err(404, 'پیام پیدا نشد.');
     await channelFor(c, m.channel); if (m.deleted) return { ok: true };

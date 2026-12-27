@@ -535,18 +535,18 @@ const fdata = (m) => h`data-f="${m.fid}" data-n="${m.fparts}" data-t="${m.fmime}
 const fileView = (m) => { if (!m.fid) return ''; if (!m.fw) return h`<button class="fl" data-do="fileGet" ${fdata(m)}><span class="fx">${icon('file')}<small>${ext(m.fname)}</small></span><span><bdi>${m.fname}</bdi><small data-s>${fsize(m.fsize)}</small></span>${icon('down')}</button>`; const w = Math.max(90, Math.round(Math.min(260, m.fw, 320 * m.fw / m.fh))); return h`<button class="ph" data-do="photo" ${fdata(m)} aria-label="دیدن عکس" style="width:min(${w}px,54vw);aspect-ratio:${m.fw}/${m.fh}"><img alt="${m.fname}"></button>`; };
 const when = (m) => (m.created_at.slice(0, 10) === new Date().toISOString().slice(0, 10) ? ftime(m.created_at) : fdt(m.created_at));
 function bubble(m) {
-  const mine = m.user_id === S.me.id, who = h`<b>${m.uname}<span class="tag">${ROLE[m.role]}</span></b>`;
-  if (m.deleted) return h`<div class="m gone ${mine ? 'me' : ''}" data-mid="${m.id}">${who}<div class="tx">${icon('trash')}پیام حذف شد</div><time>${when(m)}</time></div>`;
+  const mine = m.user_id === S.me.id;
   const del = mine || (S.arg === 'all' && S.me.role === 'manager');
-  return h`<div class="m ${mine ? 'me' : ''} ${del ? 'mdel' : ''}" data-mid="${m.id}">${who}${m.qid ? h`<button class="q" data-do="quoteGo" data-id="${m.qid}">${quote(m.qname, m.qbody)}</button>` : ''}${fileView(m)}${m.body ? h`<div class="${onlyEmoji(m.body) ? 'tx big' : 'tx'}">${m.body}</div>` : ''}${REQ.test(m.body) && S.me.role !== 'warehouse' ? h`<button class="btn sm" data-do="order" data-id="${latin(REQ.exec(m.body)[1]).replace(/\D/g, '')}">${icon('orders')}دیدن سفارش</button>` : ''}<span class="mb">${del ? h`<button class="ic rm" data-do="msgDel" aria-label="حذف پیام">${icon('trash')}</button>` : ''}<button class="ic re" data-do="reply" data-name="${m.uname}" aria-label="پاسخ به ${m.uname}">${icon('reply')}</button></span><time>${when(m)}</time></div>`;
+  return h`<div class="m ${mine ? 'me' : ''} ${del ? 'mdel' : ''}" data-mid="${m.id}"><b>${m.uname}<span class="tag">${ROLE[m.role]}</span></b>${m.qid ? h`<button class="q" data-do="quoteGo" data-id="${m.qid}">${quote(m.qname, m.qbody)}</button>` : ''}${fileView(m)}${m.body ? h`<div class="${onlyEmoji(m.body) ? 'tx big' : 'tx'}">${m.body}</div>` : ''}${REQ.test(m.body) && S.me.role !== 'warehouse' ? h`<button class="btn sm" data-do="order" data-id="${latin(REQ.exec(m.body)[1]).replace(/\D/g, '')}">${icon('orders')}دیدن سفارش</button>` : ''}<span class="mb">${del ? h`<button class="ic rm" data-do="msgDel" aria-label="حذف پیام">${icon('trash')}</button>` : ''}<button class="ic re" data-do="reply" data-name="${m.uname}" aria-label="پاسخ به ${m.uname}">${icon('reply')}</button></span><time>${when(m)}</time></div>`;
 }
-/** Messages that somebody deleted turn into one grey line, also where they were quoted. */
+/** Messages that somebody deleted leave the screen without a trace, also where they were quoted. */
 function goneMsgs(ids) {
   for (const id of ids) {
     if (S.reply?.id === id) setReply(null);
-    for (const q of $$(`.msgs .q[data-id="${id}"] span`)) q.textContent = 'پیام حذف شد';
-    const m = $(`.msgs .m[data-mid="${id}"]:not(.gone)`); if (!m) continue; const f = $('[data-f]', m); if (f) dropFile(f.dataset.f);
-    m.classList.remove('fresh', 'mdel'); m.classList.add('gone'); for (const x of [...m.children]) if (!x.matches('b,time')) x.remove(); $('time', m).insertAdjacentHTML('beforebegin', h`<div class="tx">${icon('trash')}پیام حذف شد</div>`);
+    for (const q of $$(`.msgs .q[data-id="${id}"]`)) q.remove();
+    const m = $(`.msgs .m[data-mid="${id}"]:not(.bye)`); if (!m) continue; const f = $('[data-f]', m); if (f) dropFile(f.dataset.f);
+    m.style.height = m.offsetHeight + 'px'; m.classList.remove('fresh'); void m.offsetWidth; m.classList.add('bye');
+    setTimeout(() => { const box = m.parentElement; m.remove(); if (box && !box.children.length) box.innerHTML = h`<p class="mute" data-none>هنوز پیامی نیست. اولین پیام را بفرستید.</p>`; }, 380);
   }
 }
 const stopChat = () => { clearInterval(chatT); chatT = null; };
