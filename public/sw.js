@@ -1,14 +1,20 @@
-// Network first for the app shell (always fresh online), cache first for fonts and pictures.
-const C = 'miran-45', SHELL = ['/', '/app.js', '/lib.js', '/pricing.js', '/shop.js', '/live.js', '/hosts.js', '/docs.js', '/map.js', '/vendor/leaflet.js', '/vendor/leaflet.css', '/icons.js', '/app.css', '/fonts/vazirmatn.woff2', '/img/logo.webp', '/img/pin.webp', '/img/logo-big.webp', '/img/burger30.webp', '/img/german.webp', '/img/hotdog.webp', '/img/cocktail.webp', '/img/dry-roll.webp', '/img/mortadella-family.webp', '/img/mortadella-roll.webp'];
-const NOTE = 'miran-note';
-self.addEventListener('install', (e) => e.waitUntil(caches.open(C).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
+// The installed copy opens at once, also on a weak line: files come from this release's own store. A new release (a new C) fetches all of its
+// files first and then replaces the old copy as a whole, so files of two releases never mix.
+const C = 'miran-50', CORE = ['/', '/app.js', '/lib.js', '/pricing.js', '/shop.js', '/own.js', '/loads.js', '/live.js', '/hosts.js', '/docs.js', '/map.js', '/icons.js', '/app.css', '/fonts/vazirmatn-2.woff2'];
+// Pictures and the map: taken along when the line allows, otherwise at their first use.
+const MORE = ['/img/logo.webp', '/img/logo-big.webp', '/img/pin.webp', '/vendor/leaflet.js', '/vendor/leaflet.css', '/img/burger30.webp', '/img/german.webp', '/img/hotdog.webp', '/img/cocktail.webp', '/img/dry-roll.webp', '/img/mortadella-family.webp', '/img/mortadella-roll.webp'];
+const NOTE = 'miran-note', fresh = (u) => new Request(u, { cache: 'no-cache' });
+self.addEventListener('install', (e) => e.waitUntil(caches.open(C).then(async (c) => {
+  await c.addAll(CORE.map(fresh));
+  await Promise.race([Promise.allSettled(MORE.map((u) => c.add(fresh(u)))), new Promise((ok) => setTimeout(ok, 15000))]);
+  await self.skipWaiting();
+})));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x !== C && x !== NOTE).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
-  if (e.request.method !== 'GET' || u.origin !== location.origin || /^\/(api|app)\//.test(u.pathname)) return;
+  if (e.request.method !== 'GET' || u.origin !== location.origin || /^\/(api|app|guide)\//.test(u.pathname) || u.pathname === '/sw.js') return;
   const key = e.request.mode === 'navigate' ? '/' : e.request;
-  const net = () => fetch(e.request).then((r) => { if (r.ok) { const k = r.clone(); caches.open(C).then((c) => c.put(key, k)); } return r; });
-  e.respondWith(/^\/(fonts|img)\//.test(u.pathname) ? caches.match(key).then((r) => r || net()) : net().catch(() => caches.match(key).then((r) => r || Response.error())));
+  e.respondWith(caches.open(C).then(async (c) => await c.match(key) || fetch(e.request).then((r) => { if (r.ok && r.status === 200) { const k = r.clone(); e.waitUntil(c.put(key, k)); } return r; })));
 });
 
 // A push carries no content: ask for this person's own news and show it. iPhones require every push to show something.

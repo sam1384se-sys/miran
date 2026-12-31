@@ -1,14 +1,16 @@
-import { h, icon, playMenu, $, $$, num, money, short, latin, norm, fdate, fday, fnum, fweek, ftime, fdt, today, g2j, monthStart, j2g, dateField, read, stretch, uid, toast, csv, save, geo, inApp, installBox, guideBox, saveGuide, saveFile, b64, hero, monthAt, fmonth } from './lib.js';
+import { h, icon, playMenu, $, $$, num, money, short, latin, norm, fdate, fday, fnum, fweek, ftime, fdt, today, g2j, monthStart, j2g, dateField, read, stretch, uid, toast, csv, save, geo, inApp, installBox, guideBox, saveGuide, saveFile, b64, hero, monthAt, fmonth, SKINS, skin, skinHex, dayPlus } from './lib.js';
 import { DOC, docView } from './docs.js';
 import { priceCart } from './pricing.js';
+import { loadPages } from './loads.js';
 import { shopPortal } from './shop.js';
+import { ownPages } from './own.js';
 import { live, mute, noteBox, noteActs } from './live.js';
 import { HOSTS, otherHome } from './hosts.js';
 import { google, stopsMap, showMe, goView, goMount, pickPlace, placeField, place } from './map.js';
 // The server already moves plain http to https; this is for a page the browser kept.
 if (location.protocol === 'http:' && HOSTS.includes(location.host)) location.replace('https:' + location.href.slice(5));
 
-const ROLE = { manager: 'مدیر', sales_manager: 'مدیر فروش', phone_visitor: 'ویزیتور تلفنی', field_visitor: 'ویزیتور حضوری', accountant: 'حسابدار', warehouse: 'انباردار' };
+const ROLE = { manager: 'مدیر', sales_manager: 'مدیر فروش', phone_visitor: 'ویزیتور تلفنی', field_visitor: 'ویزیتور حضوری', accountant: 'حسابدار', warehouse: 'انباردار', driver: 'راننده' };
 const ST = { submitted: ['در انتظار تأیید', 'wait'], approved: ['تأیید شده', 'go'], shipped: ['ارسال شده', 'go'], delivered: ['تحویل شده', 'good'], rejected: ['رد شده', 'bad'], cancelled: ['لغو شده', 'bad'] };
 const PST = { pending: ['در انتظار وصول', 'wait'], confirmed: ['وصول شده', 'good'], bounced: ['برگشت خورده', 'bad'] };
 const RST = { pending: ['در انتظار بررسی', 'wait'], approved: ['تأیید شده', 'good'], rejected: ['رد شده', 'bad'] };
@@ -16,7 +18,7 @@ const KINDS = ['سوپرمارکت', 'فست‌فود', 'رستوران', 'پر�
 const REASONS = ['منقضی شده', 'نزدیک انقضا', 'خرابی یا نشتی', 'اشتباه در ارسال', 'فروش نرفته'];
 const DAYS = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
 const PAY = ['نقد', 'کارت‌خوان', 'کارت به کارت', 'چک', 'نسیه'];
-const ADMIN = ['manager', 'sales_manager'], OFFICE = [...ADMIN, 'accountant'], STORE = [...OFFICE, 'warehouse'], VISITOR = ['phone_visitor', 'field_visitor'], SELL = [...ADMIN, ...VISITOR], APPROVE = ['sales_manager'], ISSUE = ['accountant'];
+const ADMIN = ['manager', 'sales_manager'], OFFICE = [...ADMIN, 'accountant'], STORE = [...OFFICE, 'warehouse'], VISITOR = ['phone_visitor', 'field_visitor'], SELL = [...ADMIN, ...VISITOR], APPROVE = ['sales_manager'], KEYS = ['sales_manager', ...VISITOR, 'accountant'], ISSUE = ['accountant'];
 const S = { online: 0, me: null, products: [], customers: [], users: [], promos: [], batches: [], stops: [], visited: [], unread: {}, page: '', arg: '', data: null, cart: null, cat: '', q: '', from: '', to: '', status: '', stale: false };
 const is = (r) => r.includes(S.me.role);
 const uname = (u) => `${u.first} ${u.last}`.trim();
@@ -43,8 +45,9 @@ globalThis.unpack = (json) => {
   if (n) location.reload(); return n;
 };
 async function api(path, body) {
-  let r;
-  try { r = await fetch('/api' + path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}); } catch { rescue(); throw new Offline('اینترنت وصل نیست.'); }
+  let r; const get = () => fetch('/api' + path, { signal: AbortSignal.timeout?.(20000) });
+  // On a weak line one lost read is asked again by itself. A write is never repeated here: it may already have arrived.
+  try { r = body ? await fetch('/api' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) : await get().catch((e) => { if (!navigator.onLine) throw e; return new Promise((ok) => setTimeout(ok, 500)).then(get); }); } catch { rescue(); throw new Offline('اینترنت وصل نیست.'); }
   const d = await r.json().catch(() => ({ error: 'پاسخ سرور خوانده نشد.' }));
   if (r.ok) return d;
   if (r.status === 401 && S.me && !/^\/(db|shop)\//.test(path)) { S.me = null; store.del('boot'); stopPoll(); auth(); }
@@ -84,12 +87,12 @@ async function boot() {
 
 // ---------- navigation ----------
 const NAV = [
-  ['home', 'داشبورد', 'home', null], ['sell', 'سفارش جدید', 'cart', SELL], ['orders', 'سفارش‌ها', 'orders', null], ['customers', 'مشتریان', 'cust', null],
-  ['route', 'مسیر ویزیت', 'route', SELL], ['visits', 'ویزیت‌ها', 'visit', SELL], ['returns', 'مرجوعی', 'ret', null], ['stock', 'موجودی انبار', 'box', null], ['chat', 'پیام‌ها', 'chat', null], ['docs', 'حواله و فاکتور', 'print', ISSUE], ['finance', 'مالی', 'money', OFFICE], ['products', 'محصولات و سری‌ها', 'image', ADMIN], ['promos', 'قیمت ویژه و هدیه', 'promo', ADMIN],
+  ['home', 'داشبورد', 'home', null], ['sell', 'سفارش جدید', 'cart', SELL], ['orders', 'سفارش‌ها', 'orders', null], ['customers', 'مشتریان', 'cust', null], ['keys', 'ساخت کلید', 'key', KEYS],
+  ['route', 'مسیر ویزیت', 'route', SELL], ['visits', 'ویزیت‌ها', 'visit', SELL], ['returns', 'مرجوعی', 'ret', null], ['loads', 'ارسال بار', 'truck', [...ADMIN, 'warehouse']], ['trip', 'مسیر راننده‌ها', 'pin', [...ADMIN, 'driver']], ['stock', 'موجودی انبار', 'box', null], ['own', 'خرید من', 'bag', null], ['chat', 'پیام‌ها', 'chat', null], ['docs', 'حواله و فاکتور', 'print', ISSUE], ['finance', 'مالی', 'money', OFFICE], ['products', 'محصولات و سری‌ها', 'image', ADMIN], ['promos', 'قیمت ویژه و هدیه', 'promo', ADMIN],
   ['reports', 'گزارش‌ها', 'report', OFFICE], ['shops', 'فروشگاه‌ها', 'shop', SELL], ['users', 'کاربران', 'users', ADMIN], ['me', 'حساب من', 'me', null]];
-// Fixed menus for the two single-purpose roles; the server enforces the same limits.
-const ONLY = { warehouse: ['stock', 'chat', 'me'], accountant: ['home', 'docs', 'finance', 'orders', 'customers', 'returns', 'reports', 'chat', 'me'] };
-const allowed = () => NAV.filter((n) => ONLY[S.me.role] ? ONLY[S.me.role].includes(n[0]) : !n[3] || is(n[3]));
+// Fixed menus for the single-purpose roles; the server enforces the same limits.
+const ONLY = { driver: ['trip', 'own', 'chat', 'me'], warehouse: ['loads', 'stock', 'own', 'chat', 'me'], accountant: ['home', 'docs', 'finance', 'orders', 'customers', 'keys', 'returns', 'reports', 'own', 'chat', 'me'] };
+const allowed = () => NAV.filter((n) => ONLY[S.me.role] ? ONLY[S.me.role].includes(n[0]) : !n[3] || is(n[3])).map((n) => (n[0] === 'trip' && S.me.role === 'driver' ? ['trip', 'مسیر من', 'truck'] : n));
 const unread = () => Object.values(S.unread).reduce((a, b) => a + b, 0);
 const badge = (k) => { const n = k === 'chat' ? unread() : k === 'orders' ? S.online : k === 'shops' ? S.newShops || 0 : k === 'users' ? S.data?.pendingUsers || S.pendingUsers || 0 : 0; return n ? h`<span class="badge">${num(n)}</span>` : ''; };
 const navA = ([k, t, i]) => h`<a href="#/${k}" ${S.page === k ? h`aria-current="page"` : ''}>${icon(i)}<span>${t}</span>${badge(k)}</a>`;
@@ -98,11 +101,11 @@ const leftText = () => { const s = Math.max(0, Math.round((Date.parse(S.me.ends)
 setInterval(() => { if (!S.me?.trial) return; if (Date.parse(S.me.ends) <= Date.now()) { S.me = null; location.reload(); return; } const e = $('#left'); if (e) e.textContent = leftText(); }, 1000);
 async function asRole(role) { try { await api('/me/role', { role }); S.cart = null; S.unread = {}; await boot(); if (location.hash === '#/') await go(); else location.hash = '#/'; toast(`حالا سامانه را مثل «${ROLE[role]}» می‌بینید.`); } catch (e) { toast(e.message, 'bad'); render(); } }
 function shell(body) {
-  const nav = allowed(), store3 = S.me.role === 'warehouse', first = store3 ? ['stock', 'chat', 'me'] : S.me.role === 'field_visitor' ? ['home', 'route', 'sell', 'chat'] : is(SELL) ? ['home', 'sell', 'orders', 'chat'] : ['home', 'docs', 'finance', 'chat'];
-  const n = S.me ? queue().length : 0, bar = S.page === 'sell' && S.cart && Object.keys(S.cart.items).length;
+  const nav = allowed(), few = ['warehouse', 'driver'].includes(S.me.role), first = few ? ONLY[S.me.role] : S.me.role === 'field_visitor' ? ['home', 'route', 'sell', 'chat'] : is(SELL) ? ['home', 'sell', 'orders', 'chat'] : ['home', 'docs', 'finance', 'chat'];
+  const n = S.me ? queue().length : 0, bar = S.page === 'sell' ? S.cart && Object.keys(S.cart.items).length : S.page === 'own' && S.data?.products && own.bar();
   $('#app').innerHTML = h`<div class="shell ${bar ? 'has-bar' : ''}"><nav class="side" aria-label="منوی اصلی"><div class="logo"><img src="/img/logo.webp" alt="میران"><span>سامانه فروش میران</span></div>${nav.map(navA)}</nav>
   <main>${S.me.trial ? h`<div class="trial"><span><b>دسترسی آزمایشی</b> <span id="left">${leftText()}</span></span><label class="f"><select id="asRole" aria-label="دیدن سامانه به‌عنوان">${Object.entries(ROLE).map(([k, t]) => h`<option value="${k}" ${k === S.me.role ? 'selected' : ''}>${t}</option>`)}</select></label></div>` : ''}${S.stale || n ? h`<button class="offline" data-do="queue">${icon('wifi')}<span>${S.stale ? 'آفلاین هستید؛ آخرین اطلاعات ذخیره‌شده را می‌بینید. ' : ''}${n ? `${num(n)} مورد منتظر ارسال است.` : ''}</span></button>` : ''}${body}</main>
-  <nav class="tabbar ${store3 ? 'three' : ''}" aria-label="منوی پایین">${nav.filter((x) => first.includes(x[0])).map(navA)}${store3 ? '' : h`<button data-do="more" ${first.includes(S.page) ? '' : h`aria-current="page"`}>${icon('menu')}<span>منو</span></button>`}</nav></div>`;
+  <nav class="tabbar ${few ? (first.length === 4 ? 'four' : '') : ''}" aria-label="منوی پایین">${nav.filter((x) => first.includes(x[0])).map(navA)}${few ? '' : h`<button data-do="more" ${first.includes(S.page) ? '' : h`aria-current="page"`}>${icon('menu')}<span>منو</span></button>`}</nav></div>`;
   playMenu(S.page);
 }
 const head = (t, sub, act = '') => h`<div class="top"><div class="grow"><h1>${t}</h1>${sub ? h`<p>${sub}</p>` : ''}</div>${act}</div>`;
@@ -140,7 +143,7 @@ const DEEP = { orders: (id) => openOrder(id), returns: (id) => openReturn(id) };
 /** Opens the page a notification points at. Called by the installed programs and by sw.js. */
 globalThis.openNotice = (link) => { if (!/^#\/[\w/:-]{1,80}$/.test(link)) return; if (location.hash === link) go(); else location.hash = link; };
 navigator.serviceWorker?.addEventListener('message', (e) => e.data?.go && openNotice(e.data.go));
-function render() { if (!S.me || shopMode()) return; const f = document.activeElement?.id, el = f && document.activeElement, pos = el?.selectionStart; shell(PAGE[S.page]()); if (f && $('#' + f)) { const n = $('#' + f); n.focus(); try { n.setSelectionRange(pos, pos); } catch { /* not a text field */ } } if (S.page === 'chat') startChat(); if (S.page === 'route') drawRoute(); }
+function render() { if (!S.me || shopMode()) return; const f = document.activeElement?.id, el = f && document.activeElement, pos = el?.selectionStart; shell(PAGE[S.page]()); if (f && $('#' + f)) { const n = $('#' + f); n.focus(); try { n.setSelectionRange(pos, pos); } catch { /* not a text field */ } } if (S.page === 'chat') startChat(); if (S.page === 'route') drawRoute(); if (S.page === 'trip' && S.data) drawTrip(); }
 const reload = async () => { await boot(); await go(); };
 
 // ---------- dialogs ----------
@@ -154,28 +157,48 @@ function ask(title, text, yes, cls = 'pri', input = '') {
     d.onclose = () => { d.onclose = null; ok(val); }; d.showModal();
   });
 }
-const samePhone = (p) => { p = latin(p).replace(/\D/g, ''); return p.length > 6 && S.customers.find((c) => latin(c.phone).replace(/\D/g, '') === p); };
-function pickCustomer() {
+const samePhone = (p, but) => { p = latin(p).replace(/\D/g, ''); return p.length > 6 && S.customers.find((c) => c.id !== but && latin(c.phone).replace(/\D/g, '') === p); };
+// A visitor may remove only what they entered themselves; the managers any. The server also keeps every customer that has records.
+const mayDrop = (c) => is(ADMIN) || (is(SELL) && c.created_by === S.me.id);
+/** After a customer is gone: nothing on this device may still point to it. */
+async function dropped(id) { await boot(); if (S.cart?.customer_id === id) { S.cart.customer_id = null; saveCart(); } toast('مشتری پاک شد.'); }
+function pickCustomer(cur) {
   return new Promise((ok) => {
-    const d = $('#picker'); let res = null;
-    // A shop that is not in the list yet can be added here, without leaving the order.
-    const add = () => {
-      const id = uid(), typed = $('input[type=search]', d).value.trim(), tel = /^[\d\s+-]{5,}$/.test(latin(typed));
-      d.innerHTML = h`<div class="dh"><h2>مشتری جدید</h2><button class="ic" data-x aria-label="بستن">${icon('x')}</button></div><form class="db stack">${field('shop', 'نام فروشگاه', tel ? '' : typed, 'required maxlength="100"')}${field('owner', 'نام صاحب فروشگاه', '', 'required maxlength="80"')}${field('phone', 'تلفن', tel ? typed : '', h`type="tel" class="ltr" required maxlength="20"`)}<div class="g2">${select('kind', 'نوع فروشگاه', [['', 'نامشخص'], ...KINDS])}${field('area', 'منطقه', '', 'maxlength="60"')}</div>${field('address', 'نشانی', '', 'required maxlength="300"')}${submit('ذخیره و انتخاب برای سفارش')}</form>`;
-      $('[data-x]', d).onclick = () => d.close();
+    const d = $('#picker'); let res = null, q = '';
+    const top = (t) => h`<div class="dh"><h2>${t}</h2><button class="ic" data-x aria-label="بستن">${icon('x')}</button></div>`, shut = () => { $('[data-x]', d).onclick = () => d.close(); };
+    // A shop that is not in the list yet can be added here, and a wrong one put right, without leaving the order.
+    const form = (c = {}) => {
+      const id = uid(), typed = q.trim(), tel = /^[\d\s+-]{5,}$/.test(latin(typed)), v0 = c.id ? c : { shop: tel ? '' : typed, phone: tel ? typed : '' };
+      d.innerHTML = h`${top(c.id ? 'ویرایش مشتری' : 'مشتری جدید')}<form class="db stack">${field('shop', 'نام فروشگاه', v0.shop, 'required maxlength="100"')}${field('owner', 'نام صاحب فروشگاه', v0.owner, 'required maxlength="80"')}${field('phone', 'تلفن', v0.phone, h`type="tel" class="ltr" required maxlength="20"`)}<div class="g2">${select('kind', 'نوع فروشگاه', [['', 'نامشخص'], ...KINDS], v0.kind)}${field('area', 'منطقه', v0.area, 'maxlength="60"')}</div>${field('address', 'نشانی', v0.address, 'required maxlength="300"')}${submit(c.id ? 'ذخیره و انتخاب' : 'ذخیره و انتخاب برای سفارش')}<div class="df">${c.id ? h`<button class="btn" data-only>فقط ذخیره</button>` : ''}<button type="button" class="btn" data-back>برگشت به لیست</button></div></form>`;
+      shut(); $('[data-back]', d).onclick = list;
       $('form', d).onsubmit = async (e) => {
-        e.preventDefault(); e.stopPropagation(); const f = e.target, er = $('.formerr', f), b = $('.formerr+button', f); er.hidden = true;
-        const v = read(f), old = samePhone(v.phone);
+        e.preventDefault(); e.stopPropagation(); const f = e.target, er = $('.formerr', f), b = $('.formerr+button', f), only = !!e.submitter?.matches('[data-only]'); er.hidden = true;
+        const v = read(f), old = samePhone(v.phone, c.id);
         if (old) { er.innerHTML = h`این شماره برای «${old.shop}» ثبت شده. <button type="button" class="link" data-old>انتخاب همان مشتری</button>`; er.hidden = false; $('[data-old]', er).onclick = () => { res = old; d.close(); }; return; }
         b.disabled = true;
-        try { const r = await api('/customers', { ...v, uid: id }); await boot(); res = S.customers.find((c) => c.id === r.id) || null; toast('مشتری ذخیره شد.'); d.close(); } catch (x) { er.textContent = x.message; er.hidden = false; b.disabled = false; }
+        try {
+          const r = await api('/customers', c.id ? { ...v, id: c.id, note: c.note } : { ...v, uid: id }); await boot(); const now = S.customers.find((x) => x.id === r.id) || null;
+          toast(c.id ? c.lat && v.address !== c.address ? 'ذخیره شد. نشانی عوض شد؛ جایش روی نقشه را هم از «مشتریان» درست کنید.' : 'مشتری ویرایش شد.' : 'مشتری ذخیره شد.');
+          if (only) { q = now?.shop || q; list(); } else { res = now; d.close(); }
+        } catch (x) { er.textContent = x.message; er.hidden = false; b.disabled = false; }
       };
     };
-    d.innerHTML = h`<div class="dh"><h2>انتخاب مشتری</h2><button class="ic" data-x aria-label="بستن">${icon('x')}</button></div><div class="db"><div class="search">${icon('search')}<input type="search" placeholder="نام فروشگاه، صاحب، تلفن یا منطقه" aria-label="جستجوی مشتری"></div><button class="btn" data-new>${icon('plus')}مشتری جدید</button><div class="list"></div></div>`;
-    const draw = () => { const l = findCustomers($('input', d).value); $('.list', d).innerHTML = l.length ? h`${l.slice(0, 60).map((c) => h`<button class="item" data-c="${c.id}"><span class="grow"><b>${c.shop}</b><span>${[c.owner, c.phone].filter(Boolean).join(' · ') || '—'}</span>${c.area || c.address ? h`<span style="white-space:normal">${[c.area, c.address].filter(Boolean).join('، ')}</span>` : ''}</span></button>`)}` : h`${empty('shop', S.customers.length ? 'مشتری‌ای با این مشخصات نیست.' : 'هنوز مشتری ثبت نشده. با «مشتری جدید» اولین مشتری را ثبت کنید.')}`; };
-    draw(); $('[data-new]', d).onclick = add; $('input', d).oninput = draw; $('[data-x]', d).onclick = () => d.close();
-    $('.list', d).onclick = (e) => { const b = e.target.closest('[data-c]'); if (b) { res = S.customers.find((c) => c.id === +b.dataset.c); d.close(); } };
-    d.onclose = () => { d.onclose = null; ok(res); }; d.showModal();
+    const drop = (c) => {
+      d.innerHTML = h`${top('پاک کردن مشتری')}<div class="db stack"><p>«${c.shop}»${c.owner ? ` (${c.owner})` : ''} از لیست مشتریان پاک شود؟ این کار برگشت ندارد.</p><p class="formerr" role="alert" hidden></p><div class="df"><button class="btn pri" data-yes>${icon('trash')}پاک شود</button><button class="btn" data-fix>${icon('edit')}ویرایش</button><button class="btn" data-back>برگشت به لیست</button></div></div>`;
+      shut(); $('[data-back]', d).onclick = list; $('[data-fix]', d).onclick = () => form(c);
+      $('[data-yes]', d).onclick = async (e) => { const b = e.currentTarget, er = $('.formerr', d); b.disabled = true; er.hidden = true; try { await api(`/customers/${c.id}/delete`, {}); await dropped(c.id); q = ''; list(); } catch (x) { er.textContent = x.message; er.hidden = false; b.hidden = true; } };
+    };
+    const list = () => {
+      const edit = is(SELL);
+      d.innerHTML = h`${top('انتخاب مشتری')}<div class="db"><div class="search">${icon('search')}<input type="search" value="${q}" placeholder="نام فروشگاه، صاحب، تلفن یا منطقه" aria-label="جستجوی مشتری"></div>${edit ? h`<button class="btn" data-new>${icon('plus')}مشتری جدید</button>` : ''}<div class="list"></div></div>`;
+      const draw = () => {
+        const l = findCustomers(q); if (cur) l.sort((a, b) => (b.id === cur) - (a.id === cur));
+        $('.list', d).innerHTML = l.length ? h`${l.slice(0, 60).map((c) => h`<div class="item custrow"><button class="custpick" data-c="${c.id}"><b>${c.shop}</b><span>${[c.owner, c.phone].filter(Boolean).join(' · ') || '—'}</span>${c.area || c.address ? h`<span>${[c.area, c.address].filter(Boolean).join('، ')}</span>` : ''}${c.id === cur ? h`<span class="tag on">انتخاب‌شده</span>` : ''}</button>${edit ? h`<button class="ic" data-edit="${c.id}" aria-label="ویرایش ${c.shop}">${icon('edit')}</button>` : ''}${mayDrop(c) ? h`<button class="ic del" data-drop="${c.id}" aria-label="پاک کردن ${c.shop}">${icon('trash')}</button>` : ''}</div>`)}` : h`${empty('shop', S.customers.length ? 'مشتری‌ای با این مشخصات نیست.' : 'هنوز مشتری ثبت نشده. با «مشتری جدید» اولین مشتری را ثبت کنید.')}`;
+      };
+      draw(); shut(); if (edit) $('[data-new]', d).onclick = () => form(); $('input', d).oninput = (e) => { q = e.target.value; draw(); };
+      $('.list', d).onclick = (e) => { const b = e.target.closest('[data-c],[data-edit],[data-drop]'); if (!b) return; const c = S.customers.find((x) => x.id === +(b.dataset.c || b.dataset.edit || b.dataset.drop)); if (!c) return; if (b.dataset.edit) return form(c); if (b.dataset.drop) return drop(c); res = c; d.close(); };
+    };
+    list(); d.onclose = () => { d.onclose = null; ok(res); }; d.showModal();
   });
 }
 const findCustomers = (q) => { q = norm(q); return S.customers.filter((c) => !q || norm(`${c.shop} ${c.owner} ${c.area} ${c.address} ${latin(c.phone)}`).includes(q)); };
@@ -190,7 +213,7 @@ const submit = (t) => h`<p class="formerr" role="alert" hidden></p><button class
 const signBtn = (t, i = 'enter') => h`<p class="formerr" role="alert" hidden></p><button class="btn pri wide signin">${icon(i)}<span class="wait" aria-hidden="true"></span>${t}</button>`;
 
 // ---------- cart ----------
-const newCart = () => ({ id: null, uid: uid(), customer_id: null, items: {}, pay_method: 'نقد', discount: S.cash ? String(S.cash) : '', note: '', delivery_date: '' });
+const newCart = () => ({ id: null, uid: uid(), customer_id: null, items: {}, pay_method: 'نقد', discount: S.cash ? String(S.cash) : '', note: '', delivery_date: '', request_date: '' });
 const ck = () => 'cart.' + S.me.id;
 const saveCart = () => store.set(ck(), S.cart);
 const kindOf = (id) => S.customers.find((c) => c.id === +id)?.kind || '';
@@ -216,7 +239,7 @@ const rangeBar = (x = '') => { const m = monthStart(), [y, mo] = g2j(today()), p
   const R = [['', '', 'همه'], [today(), today(), 'امروز'], [today(-6), today(), '۷ روز اخیر'], [m, today(), 'این ماه'], [pm, pe, 'ماه قبل']];
   const hit = R.some((r) => r[0] === S.from && r[1] === S.to);
   return h`<div class="chips">${R.map(([f, t, l]) => h`<button class="chip" data-do="range" data-f="${f}" data-t="${t}" aria-pressed="${f === S.from && t === S.to}">${l}</button>`)}<button class="chip" data-do="customRange" aria-pressed="${!hit}">${hit ? 'بازه دلخواه' : `${fday(S.from)} تا ${fday(S.to)}`}</button>${x}</div>`; };
-const orderItem = (o) => h`<button class="item" data-do="order" data-id="${o.id}"><span class="grow"><b>${o.shop || `سفارش ${num(o.id)}`}${o.source === 'shop' ? h` <span class="tag on">آنلاین</span>` : ''}</b><span>${o.shop ? `سفارش ${num(o.id)} · ` : ''}${fdt(o.created_at)} · ${o.uname}</span>${o.address || o.owner ? h`<span style="white-space:normal">${[o.owner, o.area, o.address].filter(Boolean).join('، ')}</span>` : ''}</span><span style="text-align:left">${tag(ST[o.status])}<br><b>${o.total ? money(o.total) : 'بدون قیمت'}</b></span></button>`;
+const orderItem = (o) => h`<button class="item" data-do="order" data-id="${o.id}"><span class="grow"><b>${o.shop || `سفارش ${num(o.id)}`}${o.source ? h` <span class="tag on">${o.source === 'staff' ? 'پرسنل' : 'آنلاین'}</span>` : ''}</b><span>${o.shop ? `سفارش ${num(o.id)} · ` : ''}${fdt(o.created_at)}${o.source === 'staff' ? '' : ` · ${o.uname}`}</span>${o.address || o.owner ? h`<span style="white-space:normal">${[o.owner, o.area, o.address].filter(Boolean).join('، ')}</span>` : ''}${o.delivery_date && ['submitted', 'approved'].includes(o.status) ? h`<span class="sendon">${icon('truck')}ارسال ${fday(o.delivery_date)}</span>` : ''}</span><span style="text-align:left">${tag(ST[o.status])}<br><b>${o.total ? money(o.total) : 'بدون قیمت'}</b></span></button>`;
 const bars = (rows, f) => { const max = Math.max(...rows.map((r) => r.v), 1); return h`<div class="bars">${rows.map((r) => h`<div><div class="t"><span>${r.name}</span><b>${f(r)}</b></div><div class="track"><i style="width:${Math.max(0, r.v / max * 100)}%"></i></div></div>`)}</div>`; };
 
 // ---------- daily sales chart: the last 14 days, or any Persian month ----------
@@ -267,7 +290,7 @@ const PAGE = {
     const ps = S.products.filter((p) => p.active), cats = [...new Set(ps.map((p) => p.category))], n = Object.keys(S.cart.items).length;
     return h`${head(S.cart.id ? `ویرایش سفارش ${num(S.cart.id)}` : 'سفارش جدید', 'محصول‌ها را بزنید و تعداد را وارد کنید.', S.cart.id ? h`<button class="btn sm" data-do="cartClear">انصراف از ویرایش</button>` : '')}
     <div class="pos"><div class="stack"><div class="chips"><button class="chip" data-do="cat" data-c="" aria-pressed="${!S.cat}">همه</button>${cats.map((c) => h`<button class="chip" data-do="cat" data-c="${c}" aria-pressed="${S.cat === c}">${c}</button>`)}</div>
-    <div class="grid">${ps.filter((p) => !S.cat || p.category === S.cat).map((p) => { const q = S.cart.items[p.id]; return h`<article class="p ${p.tint} ${q ? 'on' : ''}"><button class="pic" data-do="inc" data-id="${p.id}" aria-label="افزودن ${p.name}"><img src="${p.image || '/img/logo.webp'}" alt="" loading="lazy"></button>
+    <div class="grid">${ps.filter((p) => !S.cat || p.category === S.cat).map((p) => { const q = S.cart.items[p.id]; return h`<article class="p ${q ? 'on' : ''}" style="${skin(p.tint)}"><button class="pic" data-do="inc" data-id="${p.id}" aria-label="افزودن ${p.name}"><img src="${p.image || '/img/logo.webp'}" alt="" loading="lazy"></button>
       <div class="b"><div><h3>${p.name}</h3><div class="row wrap" style="gap:4px 8px"><span class="pr">${p.price ? money(p.price) : h`<span class="mute">بدون قیمت</span>`}</span><small>هر ${p.unit}</small></div>${stockTag(p)}${promoTags(p)}</div>
       <div class="step"><button data-do="inc" data-id="${p.id}" aria-label="بیشتر">${icon('plus')}</button><input id="q${p.id}" data-qty="${p.id}" value="${q ? num(q) : ''}" placeholder="۰" inputmode="decimal" autocomplete="off" aria-label="تعداد ${p.name}"><button data-do="dec" data-id="${p.id}" aria-label="کمتر">${icon('minus')}</button></div></div></article>`; })}</div></div>
     <aside class="card cart">${cartView()}</aside></div>
@@ -286,7 +309,7 @@ const PAGE = {
     const l = findCustomers(S.q);
     return h`${head('مشتریان', `${num(S.customers.length)} مشتری`, is(ISSUE) ? '' : h`<button class="btn pri" data-do="custForm">${icon('plus')}مشتری جدید</button>`)}
     <div class="search">${icon('search')}<input id="q" type="search" data-search value="${S.q}" placeholder="نام فروشگاه، صاحب، تلفن یا منطقه" aria-label="جستجو"></div>
-    ${l.length ? h`<div class="lgrid">${l.map((c) => h`<button class="item" data-do="customer" data-id="${c.id}"><span class="grow"><b>${c.shop}</b><span>${[c.owner, c.area].filter(Boolean).join(' · ') || 'بدون مشخصات'}</span></span>${bal(c.balance)}</button>`)}</div>` : h`<div class="card">${empty('shop', S.q ? 'مشتری‌ای با این مشخصات نیست.' : 'هنوز مشتری ثبت نشده.')}</div>`}`;
+    ${l.length ? h`<div class="lgrid">${l.map((c) => h`<button class="item" data-do="customer" data-id="${c.id}"><span class="grow"><b>${c.shop}${c.staff_id ? h` <span class="tag on">پرسنل</span>` : ''}</b><span>${[c.owner, c.area].filter(Boolean).join(' · ') || (c.staff_id ? 'خرید برای خودش' : 'بدون مشخصات')}</span></span>${bal(c.balance)}</button>`)}</div>` : h`<div class="card">${empty('shop', S.q ? 'مشتری‌ای با این مشخصات نیست.' : 'هنوز مشتری ثبت نشده.')}</div>`}`;
   },
 
   visits() {
@@ -296,7 +319,7 @@ const PAGE = {
 
   products() {
     return h`${head('محصولات و سری‌ها', `${num(S.products.length)} محصول`, h`<div class="row wrap">${is(ADMIN) ? h`<button class="btn pri" data-do="prodForm">${icon('plus')}محصول جدید</button>` : ''}</div>`)}
-    <div class="grid">${S.products.map((p) => h`<article class="p ${p.tint}"><button class="pic" data-do="prodForm" ${is(ADMIN) ? '' : 'disabled'} data-id="${p.id}" aria-label="${p.name}"><img src="${p.image || '/img/logo.webp'}" alt="" loading="lazy"></button><div class="b"><div><h3>${p.name}</h3><p class="pr">${p.price ? money(p.price) : h`<span class="tag wait">قیمت ثبت نشده</span>`}</p><small class="mute">هر ${p.unit} · موجودی: ${p.stock === null ? 'ثبت نشده' : num(p.stock)}</small>${p.active ? '' : h` <span class="tag bad">غیرفعال</span>`}</div>
+    <div class="grid">${S.products.map((p) => h`<article class="p" style="${skin(p.tint)}"><button class="pic" data-do="prodForm" ${is(ADMIN) ? '' : 'disabled'} data-id="${p.id}" aria-label="${p.name}"><img src="${p.image || '/img/logo.webp'}" alt="" loading="lazy"></button><div class="b"><div><h3>${p.name}</h3><p class="pr">${p.price ? money(p.price) : h`<span class="tag wait">قیمت ثبت نشده</span>`}</p><small class="mute">هر ${p.unit} · موجودی: ${p.stock === null ? 'ثبت نشده' : num(p.stock)}</small>${p.active ? '' : h` <span class="tag bad">غیرفعال</span>`}</div>
       <div class="df">${is(ADMIN) ? h`<button class="btn sm" data-do="prodForm" data-id="${p.id}">ویرایش</button>` : ''}</div></div></article>`)}</div>
     ${stockLists()}`;
   },
@@ -316,7 +339,7 @@ const PAGE = {
   reports() {
     const d = S.data, t = (title, head, rows) => h`<section class="card"><h2>${title}</h2>${rows.length ? h`<div class="tw"><table><thead><tr>${head.map((x) => h`<th>${x}</th>`)}</tr></thead><tbody>${rows.map((r) => h`<tr>${r.map((x) => h`<td>${x}</td>`)}</tr>`)}</tbody></table></div>` : empty('report', 'داده‌ای در این بازه نیست.')}</section>`;
     return h`${head('گزارش‌ها', 'فقط سفارش‌های تأییدشده حساب می‌شوند.', h`<button class="btn" data-do="repCsv">${icon('down')}خروجی اکسل</button>`)}${rangeBar()}
-    <div class="two">${t('فروش محصولات', ['محصول', 'مقدار', 'مبلغ'], d.products.map((r) => [r.name, h`${num(r.q)} ${r.unit}${r.g ? h`<br><small>+ ${num(r.g)} هدیه</small>` : ''}`, money(r.v)]))}${t('فروش هر نفر', ['نام', 'سفارش', 'مبلغ'], d.team.map((r) => [h`${r.name}<br><small>${ROLE[r.role]}</small>`, num(r.n), money(r.v)]))}
+    <div class="two">${t('فروش محصولات', ['محصول', 'مقدار', 'مبلغ'], d.products.map((r) => [r.name, h`${num(r.q)} ${r.unit}${r.g ? h`<br><small>+ ${num(r.g)} هدیه</small>` : ''}`, money(r.v)]))}${t('فروش هر نفر', ['نام', 'سفارش', 'مبلغ'], d.team.map((r) => [h`${r.name}${r.role ? h`<br><small>${ROLE[r.role]}</small>` : ''}`, num(r.n), money(r.v)]))}
     ${t('مشتریان برتر', ['مشتری', 'سفارش', 'مبلغ'], d.customers.map((r) => [r.name, num(r.n), money(r.v)]))}${is(ISSUE) ? '' : t('ویزیت‌ها', ['نام', 'ویزیت', 'منجر به سفارش'], d.visits.map((r) => [r.name, num(r.n), `${num(r.ok)} (${num(Math.round(r.ok / r.n * 100))}٪)`]))}${t('مرجوعی', ['محصول', 'علت', 'مقدار', 'مبلغ'], d.returns.map((r) => [r.name, r.reason, `${num(r.q)} ${r.unit}`, money(r.v)]))}</div>`;
   },
 
@@ -352,7 +375,7 @@ const PAGE = {
     const can = is(['warehouse']), low = (p) => p.stock !== null && p.low_stock && p.free < p.low_stock;
     const act = S.products.filter((p) => p.active), n = (f) => act.filter(f).length;
     return h`${can ? head(`سلام ${S.me.first || uname(S.me)}`, `${fweek()} · ${ROLE[S.me.role]}`) : ''}${can ? hero('محصولات موجود در انبار', h`${num(n((p) => p.free > 0))} <small>از ${num(act.length)} محصول</small>`, h`${num(n(low))} محصول رو به اتمام · ${num(n((p) => p.held > 0))} محصول برای سفارش‌ها کنار گذاشته شده`) : ''}${head('موجودی انبار', can ? 'هر چه الان در انبار هست را بشمارید و بنویسید. خانه خالی یعنی تغییری نکرده.' : 'همین عدد هنگام سفارش هم دیده می‌شود. فقط انباردار می‌تواند آن را تغییر دهد.', can ? h`<button class="btn" data-do="stockForm">${icon('plus')}ورود تولید با شماره سری</button>` : '')}
-    <form class="card stack" data-form="count"><div class="cnts">${S.products.filter((p) => p.active).map((p) => h`<div class="cnt"><span class="th ${p.tint}"><img src="${p.image || '/img/logo.webp'}" alt="" loading="lazy"></span><div class="grow"><b>${p.name}</b><div class="row wrap" style="gap:4px 8px">${stockTag(p)}${low(p) ? h`<span class="tag bad">رو به اتمام</span>` : ''}</div>${p.held ? h`<small class="mute">${num(p.held)} ${p.unit} هم برای سفارش‌های تأییدشده کنار بماند</small>` : ''}</div>${can ? h`<label class="cq"><input name="c${p.id}" data-count="${p.id}" data-num inputmode="decimal" autocomplete="off" placeholder="${p.stock === null ? '—' : num(Math.round((p.stock + p.held) * 1000) / 1000)}" aria-label="موجودی شمرده‌شده ${p.name}"><small>${p.unit}</small></label>` : ''}</div>`)}</div>${can ? h`<p class="mute">عددی را بنویسید که واقعاً در انبار است، حتی جنسی که برای سفارش‌ها کنار گذاشته شده. سهم سفارش‌ها خودکار کم می‌شود.</p><div class="stick">${submit('ثبت موجودی')}</div>` : ''}</form>
+    <form class="card stack" data-form="count"><div class="cnts">${S.products.filter((p) => p.active).map((p) => h`<div class="cnt"><span class="th" style="${skin(p.tint)}"><img src="${p.image || '/img/logo.webp'}" alt="" loading="lazy"></span><div class="grow"><b>${p.name}</b><div class="row wrap" style="gap:4px 8px">${stockTag(p)}${low(p) ? h`<span class="tag bad">رو به اتمام</span>` : ''}</div>${p.held ? h`<small class="mute">${num(p.held)} ${p.unit} هم برای سفارش‌های تأییدشده کنار بماند</small>` : ''}</div>${can ? h`<label class="cq"><input name="c${p.id}" data-count="${p.id}" data-num inputmode="decimal" autocomplete="off" placeholder="${p.stock === null ? '—' : num(Math.round((p.stock + p.held) * 1000) / 1000)}" aria-label="موجودی شمرده‌شده ${p.name}"><small>${p.unit}</small></label>` : ''}</div>`)}</div>${can ? h`<p class="mute">عددی را بنویسید که واقعاً در انبار است، حتی جنسی که برای سفارش‌ها کنار گذاشته شده. سهم سفارش‌ها خودکار کم می‌شود.</p><div class="stick">${submit('ثبت موجودی')}</div>` : ''}</form>
     ${can ? stockLists() : ''}`;
   },
 
@@ -364,16 +387,16 @@ const PAGE = {
   },
 
   shops() {
-    return h`${head('فروشگاه‌ها', 'این لینک را برای مشتری‌ها بفرستید. ثبت‌نام می‌کنند و بدون نیاز به تأیید، سفارش می‌دهند.', h`<button class="btn pri" data-do="shopLink">${icon('copy')}کپی لینک ثبت‌نام</button>`)}
+    return h`${head('فروشگاه‌ها', 'مشتری‌هایی که حساب خرید دارند. با کلید خرید وارد می‌شوند.', is(KEYS) ? h`<a class="btn pri" href="#/keys">${icon('key')}ساخت کلید</a>` : '')}
     ${S.data.length ? h`<div class="lgrid">${S.data.map((s) => h`<div class="card stack"><div class="row"><span class="grow"><b>${s.shop}</b>${s.id > S.shopSeen ? h` <span class="tag on">تازه</span>` : ''}</span>${tag(s.status === 'disabled' ? ['غیرفعال', 'bad'] : ['فعال', 'good'])}</div>
-      <dl class="kv"><dt>صاحب فروشگاه</dt><dd>${s.owner}</dd><dt>تلفن</dt><dd><a href="tel:${s.phone}"><bdi>${s.phone.replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d])}</bdi></a></dd><dt>نشانی</dt><dd>${[s.area, s.address].filter(Boolean).join('، ')}</dd>${s.ckind || s.kind ? h`<dt>نوع فروشگاه</dt><dd>${s.ckind || s.kind}</dd>` : ''}<dt>ثبت‌نام</dt><dd>${fdt(s.created_at)}</dd></dl>${s.lat ? h`<button class="btn sm" data-do="nav" data-id="${s.customer_id}">${icon('route')}مسیریابی روی نقشه</button>` : ''}${s.status === 'active' ? h`<p>مشتری: ${s.customer} · همکار مسئول: ${s.visitor} · ${num(s.orders)} سفارش آنلاین</p>` : ''}${is(ADMIN) && s.status === 'active' && s.kind === 'عمده‌فروش' && !s.ckind ? h`<p class="mute">خودش را عمده‌فروش معرفی کرده. برای قیمت ویژه عمده، از «ویرایش» تأیید کنید.</p>` : ''}${is(ADMIN) && s.status === 'active' && twin(s) ? h`<p class="mute">شماره‌اش با مشتری «${twin(s).shop}» یکی است. اگر همان است، از «ویرایش» وصلش کنید.</p>` : ''}
-      ${is(ADMIN) ? h`<div class="df">${s.status === 'active' ? h`<button class="btn sm" data-do="shopForm" data-id="${s.id}">ویرایش</button><button class="btn sm" data-do="shopCode" data-id="${s.id}">${icon('key')}کد تغییر رمز</button>` : h`<button class="btn sm pri" data-do="shopForm" data-id="${s.id}">فعال کردن دوباره</button>`}${s.status !== 'disabled' ? h`<button class="btn sm" data-do="shopOff" data-id="${s.id}">غیرفعال کردن</button>` : ''}</div>` : ''}</div>`)}</div>` : h`<div class="card">${empty('shop', 'هنوز فروشگاهی ثبت‌نام نکرده.')}</div>`}`;
+      <dl class="kv"><dt>صاحب فروشگاه</dt><dd>${s.owner}</dd><dt>تلفن</dt><dd><a href="tel:${s.phone}"><bdi>${s.phone.replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d])}</bdi></a></dd><dt>نشانی</dt><dd>${[s.area, s.address].filter(Boolean).join('، ')}</dd>${s.ckind || s.kind ? h`<dt>نوع فروشگاه</dt><dd>${s.ckind || s.kind}</dd>` : ''}<dt>اولین ورود</dt><dd>${fdt(s.created_at)}</dd><dt>ورود با</dt><dd>${s.keyed ? 'کلید' : 'شماره و رمز'}</dd></dl>${s.lat ? h`<button class="btn sm" data-do="nav" data-id="${s.customer_id}">${icon('route')}مسیریابی روی نقشه</button>` : ''}${s.status === 'active' ? h`<p>مشتری: ${s.customer} · همکار مسئول: ${s.visitor} · ${num(s.orders)} سفارش آنلاین</p>` : ''}${is(ADMIN) && s.status === 'active' && s.kind === 'عمده‌فروش' && !s.ckind ? h`<p class="mute">خودش را عمده‌فروش معرفی کرده. برای قیمت ویژه عمده، از «ویرایش» تأیید کنید.</p>` : ''}${is(ADMIN) && s.status === 'active' && twin(s) ? h`<p class="mute">شماره‌اش با مشتری «${twin(s).shop}» یکی است. اگر همان است، از «ویرایش» وصلش کنید.</p>` : ''}
+      ${is(ADMIN) ? h`<div class="df">${s.status === 'active' ? h`<button class="btn sm" data-do="shopForm" data-id="${s.id}">ویرایش</button>${is(APPROVE) ? h`<button class="btn sm" data-do="shopCode" data-id="${s.id}">${icon('key')}کلید تازه</button>` : ''}` : h`<button class="btn sm pri" data-do="shopForm" data-id="${s.id}">فعال کردن دوباره</button>`}${s.status !== 'disabled' ? h`<button class="btn sm" data-do="shopOff" data-id="${s.id}">غیرفعال کردن</button>` : ''}</div>` : ''}</div>`)}</div>` : h`<div class="card">${empty('shop', 'هنوز فروشگاهی وارد نشده. مشتری با اولین کلیدی که بگیرد اینجا می‌آید.')}</div>`}`;
   },
 
   docs() {
     const q = norm(S.q), l = S.data.docs.filter((d) => (!S.dk || d.kind === S.dk) && (!q || norm(`${d.number} ${d.order_id} ${d.shop} ${d.owner}`).includes(q)));
     return h`${head('حواله و فاکتور', 'برای سفارش‌هایی که مدیر فروش تأیید کرده است.')}
-    <section class="card stack"><h2>منتظر صدور</h2>${S.data.waiting.length ? h`<div class="list">${S.data.waiting.map((o) => h`<div class="item wrapit"><span class="grow"><b>${o.shop}</b><span>سفارش ${num(o.id)} · ${fdt(o.created_at)} · ${num(o.total)} تومان</span></span><span class="df">${issueBtns(o.id, o.has || '')}<button class="btn sm" data-do="order" data-id="${o.id}">سفارش</button></span></div>`)}</div>` : empty('check', 'همه سفارش‌های تأییدشده حواله و فاکتور دارند.')}</section>
+    <section class="card stack"><h2>منتظر صدور</h2>${S.data.waiting.length ? h`<div class="list">${S.data.waiting.map((o) => h`<div class="item wrapit"><span class="grow"><b>${o.shop}${o.source === 'staff' ? h` <span class="tag on">پرسنل</span>` : ''}</b><span>سفارش ${num(o.id)} · ${fdt(o.created_at)} · ${num(o.total)} تومان</span></span><span class="df">${issueBtns(o.id, o.has || '', o.source)}<button class="btn sm" data-do="order" data-id="${o.id}">سفارش</button></span></div>`)}</div>` : empty('check', 'همه سفارش‌های تأییدشده حواله و فاکتور دارند.')}</section>
     <section class="stack" style="margin-top:18px"><h2>صادرشده</h2><div class="search">${icon('search')}<input id="q" type="search" data-search value="${S.q}" placeholder="شماره سند، سفارش یا فروشگاه" aria-label="جستجو"></div>
     <div class="chips">${[['', 'همه'], ['invoice', 'فاکتورها'], ['waybill', 'حواله‌ها']].map(([k, t]) => h`<button class="chip" data-do="docKind" data-k="${k}" aria-pressed="${(S.dk || '') === k}">${t}</button>`)}</div>
     ${l.length ? h`<div class="lgrid">${l.map((d) => h`<button class="item" data-do="docOpen" data-id="${d.id}"><span class="grow"><b>${d.kind === 'invoice' ? 'فاکتور' : 'حواله'} ${num(d.number)}</b><span>${d.shop} · سفارش ${num(d.order_id)} · ${fdt(d.created_at)}</span></span>${d.void ? tag(['باطل', 'bad']) : d.kind === 'invoice' ? h`<b>${money(d.total)}</b>` : ''}</button>`)}</div>` : h`<div class="card">${empty('print', 'سندی با این مشخصات نیست.')}</div>`}</section>`;
@@ -429,40 +452,40 @@ function cartView() {
   const c = S.cart, l = cartLines(), sub = cartSum(), cu = S.customers.find((x) => x.id === c.customer_id), tot = Math.round(sub * (1 - (+latin(c.discount) || 0) / 100));
   return h`<form class="stack" data-form="order"><h2>سبد سفارش</h2>${custBtn(cu, 'cartCust')}${cu?.credit_limit && cu.balance + tot > cu.credit_limit ? h`<p class="formerr">با این سفارش، بدهی مشتری از سقف اعتبارش بیشتر می‌شود.</p>` : ''}
   ${l.length ? h`<div>${l.map((x) => h`<div class="line"><span>${x.p.name}<br>${x.q ? h`<small>${num(x.q)} ${x.p.unit}${x.price < x.base ? h` × ${num(x.price)} <s>${num(x.base)}</s>` : ''}</small>` : ''}${x.gift ? h`<span class="tag good">${num(x.gift)} ${x.p.unit} هدیه</span>` : ''}${over(x.p, x.q + x.gift)}</span><span class="row">${x.v ? money(x.v) : x.q ? h`<small>بدون قیمت</small>` : ''}${x.q ? h`<button type="button" class="ic" data-do="rm" data-id="${x.p.id}" aria-label="حذف ${x.p.name}">${icon('trash')}</button>` : ''}</span></div>`)}</div>` : h`<p class="mute">هنوز محصولی انتخاب نشده.</p>`}
-  ${select('pay_method', 'روش پرداخت', PAY, c.pay_method)}${field('discount', 'تخفیف (درصد)', c.discount, h`data-num inputmode="decimal" autocomplete="off"`)}${dateField('delivery_date', 'تاریخ تحویل (اختیاری)', c.delivery_date)}${area('note', 'توضیحات', c.note)}
+  ${select('pay_method', 'روش پرداخت', PAY, c.pay_method)}${field('discount', 'تخفیف (درصد)', c.discount, h`data-num inputmode="decimal" autocomplete="off"`)}${dateField('request_date', 'تاریخ درخواست مشتری', c.request_date || today())}<div class="sendday">${dateField('delivery_date', 'تاریخ ارسال', c.delivery_date)}<div class="chips">${[['امروز', 0], ['فردا', 1], ['پس‌فردا', 2]].map(([x, n]) => h`<button type="button" class="chip" data-do="sendDay" data-n="${n}" aria-pressed="${c.delivery_date === dayPlus(n)}">${x}</button>`)}</div></div>${area('note', 'توضیحات', c.note)}
   <div class="sum"><div><span>جمع</span><span>${money(sub)}</span></div><div class="tot"><span>قابل پرداخت</span><span data-total>${money(tot)}</span></div></div>${submit(c.id ? 'ذخیره تغییرات' : 'ثبت سفارش')}</form>`;
 }
 const drawCart = () => { render(); if ($('#sheet').open) sheet('سبد سفارش', cartView()); };
-const syncCart = (f) => { if (!f) return; for (const k of ['pay_method', 'discount', 'note']) if (f.elements[k]) S.cart[k] = latin(f.elements[k].value); try { S.cart.delivery_date = read(f).delivery_date; } catch { /* date half chosen */ } saveCart(); };
+const syncCart = (f) => { if (!f) return; for (const k of ['pay_method', 'discount', 'note']) if (f.elements[k]) S.cart[k] = latin(f.elements[k].value); try { const d = read(f); S.cart.delivery_date = d.delivery_date; S.cart.request_date = d.request_date === today() ? '' : d.request_date; } catch { /* date half chosen */ } saveCart(); };
 const openCart = () => ($('#sheet').open ? $('#sheet [data-form=order]') : $('.cart [data-form=order]'));
 
 function invoice(o) {
   return h`<div class="inv"><header><div><h2>پیش‌فاکتور فروش</h2><p>شماره ${num(o.id)} · ${fdate(o.created_at)}</p></div><img src="/img/logo.webp" alt="میران"></header>
-  <dl class="kv"><dt>مشتری</dt><dd>${o.shop}${o.owner ? ` (${o.owner})` : ''}</dd>${o.cphone ? h`<dt>تلفن</dt><dd><bdi>${o.cphone}</bdi></dd>` : ''}${o.address ? h`<dt>نشانی</dt><dd>${o.address}</dd>` : ''}${o.uname ? h`<dt>ویزیتور</dt><dd>${o.uname}</dd>` : ''}<dt>پرداخت</dt><dd>${o.pay_method}</dd>${o.delivery_date ? h`<dt>تحویل</dt><dd>${fdate(o.delivery_date)}</dd>` : ''}${o.note ? h`<dt>توضیحات</dt><dd>${o.note}</dd>` : ''}</dl>
+  <dl class="kv"><dt>${o.source === 'staff' ? 'خریدار' : 'مشتری'}</dt><dd>${o.shop}${o.owner ? ` (${o.owner})` : ''}</dd>${o.cphone ? h`<dt>تلفن</dt><dd><bdi>${o.cphone}</bdi></dd>` : ''}${o.address ? h`<dt>نشانی</dt><dd>${o.address}</dd>` : ''}${o.uname && o.source !== 'staff' ? h`<dt>ویزیتور</dt><dd>${o.uname}</dd>` : ''}<dt>پرداخت</dt><dd>${o.pay_method}</dd>${o.request_date ? h`<dt>تاریخ درخواست</dt><dd>${fdate(o.request_date)}</dd>` : ''}${o.delivery_date ? h`<dt>تاریخ ارسال</dt><dd>${fdate(o.delivery_date)}</dd>` : ''}${o.note ? h`<dt>توضیحات</dt><dd>${o.note}</dd>` : ''}</dl>
   <div class="tw"><table><thead><tr><th>محصول</th><th>مقدار</th><th>قیمت واحد</th><th>جمع</th></tr></thead><tbody>${o.items.map((i) => h`${i.qty ? h`<tr><td>${i.name}</td><td>${num(i.qty)} ${i.unit}</td><td>${i.price ? num(i.price) : 'ثبت نشده'}</td><td>${num(Math.round(i.qty * i.price))}</td></tr>` : ''}${i.gift ? h`<tr><td>${i.name} (اشانتیون)</td><td>${num(i.gift)} ${i.unit}</td><td>هدیه</td><td>${num(0)}</td></tr>` : ''}`)}</tbody></table></div>
   <div class="sum"><div><span>جمع</span><span>${money(o.subtotal)}</span></div>${o.discount ? h`<div><span>تخفیف ${num(o.discount)}٪</span><span>${money(o.subtotal - o.total)}</span></div>` : ''}<div class="tot"><span>قابل پرداخت</span><span>${money(o.total)}</span></div></div></div>`;
 }
 let cur = null;
 const debtCard = () => { const l = S.customers.filter((c) => c.balance > 0).sort((a, b) => b.balance - a.balance).slice(0, 6); return h`<section class="card"><h2>بیشترین بدهی‌ها</h2>${l.length ? h`<div class="list">${l.map((c) => h`<button class="item" data-do="customer" data-id="${c.id}"><b class="grow">${c.shop}</b>${bal(c.balance)}</button>`)}</div>` : empty('money', 'هیچ مشتری‌ای بدهی ندارد.')}</section>`; };
-const issueBtns = (id, has) => (has ? ['waybill', 'invoice'].filter((k) => !has.includes(k)) : ['both']).map((k) => h`<button class="btn sm pri" data-do="docIssue" data-id="${id}" data-k="${k}">صدور ${{ both: 'حواله و فاکتور', invoice: 'فاکتور', waybill: 'حواله' }[k]}</button>`);
+const issueBtns = (id, has, src) => (has ? ['waybill', 'invoice'].filter((k) => !has.includes(k)) : ['both']).map((k) => h`<button class="btn sm pri" data-do="docIssue" data-id="${id}" data-k="${k}" ${src === 'staff' ? h`data-staff="1"` : ''}>صدور ${{ both: 'حواله و فاکتور', invoice: 'فاکتور', waybill: 'حواله' }[k]}</button>`);
 const docBtns = (l) => l.map((d) => h`<button class="btn" data-do="docOpen" data-id="${d.id}">${icon('print')}${d.kind === 'invoice' ? 'فاکتور' : 'حواله'} ${num(d.number)}</button>`);
 let curDocs = [];
 /** Shows one document, or the delivery order (signed by the driver) together with the invoice (handed to the driver). */
 function showDoc(...l) {
   curDocs = l; const w = !shopMode() && is(ISSUE) && l.find((d) => d.kind === 'waybill' && !d.void);
-  sheet(l.length > 1 ? `حواله و فاکتور سفارش ${num(l[0].order_id)}` : `${DOC[l[0].kind]} ${num(l[0].number)}`, h`<div class="df"><button class="btn pri" data-do="docPrint">${icon('print')}${l.length > 1 ? 'چاپ هر دو' : 'چاپ یا ذخیره PDF'}</button>${w ? h`<button class="btn" data-do="docIssue" data-id="${w.order_id}" data-k="waybill" data-edit="1">${icon('edit')}راننده و توضیحات</button>` : ''}</div>${l.map(docView)}`, 'lg');
+  sheet(l.length > 1 ? `حواله و فاکتور سفارش ${num(l[0].order_id)}` : `${DOC[l[0].kind]} ${num(l[0].number)}`, h`<div class="df"><button class="btn pri" data-do="docPrint">${icon('print')}${l.length > 1 ? 'چاپ هر دو' : 'چاپ یا ذخیره PDF'}</button>${w ? h`<button class="btn" data-do="docIssue" data-id="${w.order_id}" data-k="waybill" data-edit="1" ${w.data.staff ? h`data-staff="1"` : ''}>${icon('edit')}${w.data.staff ? 'توضیحات' : 'راننده و توضیحات'}</button>` : ''}</div>${l.map(docView)}`, 'lg');
 }
 async function printOut(html) { $('#print').innerHTML = html; await Promise.all($$('#print img').map((i) => i.decode().catch(() => {}))); globalThis.MiranApp ? MiranApp.print() : print(); }
 async function openOrder(id) {
   const o = cur = await api('/orders/' + id), b = (s, t, cls = '') => h`<button class="btn ${cls}" data-do="ordStatus" data-id="${o.id}" data-s="${s}">${t}</button>`, own = o.user_id === S.me.id;
-  sheet(`سفارش ${num(o.id)}`, h`<div class="row wrap">${tag(ST[o.status])}${o.source === 'shop' ? h`<span class="tag on">سفارش آنلاین فروشگاه</span>` : ''}${o.status_note ? h`<span class="mute">${o.status_note}</span>` : ''}</div>${is(APPROVE) && o.status === 'submitted' && o.credit_limit && o.balance + o.total > o.credit_limit ? h`<p class="formerr">با تأیید این سفارش، بدهی مشتری از سقف اعتبار (${num(o.credit_limit)} تومان) بیشتر می‌شود.</p>` : ''}<section class="card who2">${icon('shop')}<div class="grow"><b>${o.shop}</b><p>${[o.owner && `صاحب: ${o.owner}`, [o.area, o.address].filter(Boolean).join('، ') || 'نشانی ثبت نشده'].filter(Boolean).map((x) => h`<span>${x}</span>`)}</p></div>${o.cphone ? h`<a class="ic" href="tel:${latin(o.cphone)}" aria-label="تماس با ${o.shop}">${icon('phone')}</a>` : ''}</section>${invoice(o)}${o.batches.length ? h`<div><h3>سری‌های ارسالی</h3>${o.batches.map((b) => h`<div class="line"><span>${o.items.find((i) => i.product_id === b.product_id)?.name}<br><small>سری ${b.code} · انقضا ${fdate(b.expires)}</small></span><b>${num(b.qty)}</b></div>`)}</div>` : ''}
-  ${o.status === 'submitted' && !is(APPROVE) ? h`<p class="mute">تأیید این سفارش با مدیر فروش است${bosses().length ? `: ${bosses().map(uname).join('، ')}` : ''}.</p>` : ''}${o.docs.length || (is(ISSUE) && ['approved', 'shipped', 'delivered'].includes(o.status)) ? h`<div class="df">${docBtns(o.docs)}${is(ISSUE) && o.docs.length > 1 ? h`<button class="btn pri" data-do="docOpen" data-id="${o.docs.map((d) => d.id).join()}">${icon('print')}چاپ هر دو</button>` : ''}${is(ISSUE) && ['approved', 'shipped', 'delivered'].includes(o.status) ? issueBtns(o.id, o.docs.map((d) => d.kind).join()) : ''}</div>` : ''}<div class="df">${o.status === 'submitted' && is(APPROVE) ? [b('approved', 'تأیید سفارش', 'pri'), b('rejected', 'رد سفارش')] : ''}${o.status === 'submitted' && !is(APPROVE) && bosses().length ? h`<button class="btn pri" data-do="askOk">${icon('send')}درخواست تأیید</button>` : ''}${o.status === 'approved' && is(OFFICE) ? b('shipped', 'ارسال شد', 'navy') : ''}${o.status === 'shipped' && is(OFFICE) ? b('delivered', 'تحویل شد', 'navy') : ''}
+  sheet(`سفارش ${num(o.id)}`, h`<div class="row wrap">${tag(ST[o.status])}${o.source ? h`<span class="tag on">${o.source === 'staff' ? 'خرید پرسنل' : 'سفارش آنلاین فروشگاه'}</span>` : ''}${o.status_note ? h`<span class="mute">${o.status_note}</span>` : ''}${o.dname ? h`<span class="mute">راننده: ${o.dname}</span>` : ''}</div>${is(APPROVE) && o.status === 'submitted' && o.credit_limit && o.balance + o.total > o.credit_limit ? h`<p class="formerr">با تأیید این سفارش، بدهی مشتری از سقف اعتبار (${num(o.credit_limit)} تومان) بیشتر می‌شود.</p>` : ''}<section class="card who2">${icon('shop')}<div class="grow"><b>${o.shop}</b><p>${[o.owner && `صاحب: ${o.owner}`, [o.area, o.address].filter(Boolean).join('، ') || (o.source === 'staff' ? 'تحویل در کارخانه' : 'نشانی ثبت نشده')].filter(Boolean).map((x) => h`<span>${x}</span>`)}</p></div>${o.cphone ? h`<a class="ic" href="tel:${latin(o.cphone)}" aria-label="تماس با ${o.shop}">${icon('phone')}</a>` : ''}</section>${invoice(o)}${o.batches.length ? h`<div><h3>سری‌های ارسالی</h3>${o.batches.map((b) => h`<div class="line"><span>${o.items.find((i) => i.product_id === b.product_id)?.name}<br><small>سری ${b.code} · انقضا ${fdate(b.expires)}</small></span><b>${num(b.qty)}</b></div>`)}</div>` : ''}
+  ${o.status === 'submitted' && !is(APPROVE) ? h`<p class="mute">تأیید این سفارش با مدیر فروش است${bosses().length ? `: ${bosses().map(uname).join('، ')}` : ''}.</p>` : ''}${o.docs.length || (is(ISSUE) && ['approved', 'shipped', 'delivered'].includes(o.status)) ? h`<div class="df">${docBtns(o.docs)}${is(ISSUE) && o.docs.length > 1 ? h`<button class="btn pri" data-do="docOpen" data-id="${o.docs.map((d) => d.id).join()}">${icon('print')}چاپ هر دو</button>` : ''}${is(ISSUE) && ['approved', 'shipped', 'delivered'].includes(o.status) ? issueBtns(o.id, o.docs.map((d) => d.kind).join(), o.source) : ''}</div>` : ''}<div class="df">${o.status === 'submitted' && is(APPROVE) ? [b('approved', 'تأیید سفارش', 'pri'), b('rejected', 'رد سفارش')] : ''}${o.status === 'submitted' && !is(APPROVE) && bosses().length ? h`<button class="btn pri" data-do="askOk">${icon('send')}درخواست تأیید</button>` : ''}${o.status === 'approved' && is(OFFICE) ? (o.source === 'staff' ? b('delivered', 'تحویل خریدار شد', 'navy') : b('shipped', 'ارسال شد', 'navy')) : ''}${o.status === 'shipped' && is(OFFICE) ? b('delivered', 'تحویل شد', 'navy') : ''}
   ${o.status === 'submitted' && (own || is(ADMIN)) ? h`<button class="btn" data-do="ordEdit">${icon('edit')}ویرایش</button>` : ''}<button class="btn" data-do="ordPrint">${icon('print')}چاپ</button>${o.lat && !is(ISSUE) ? h`<button class="btn" data-do="nav" data-id="${o.customer_id}">${icon('route')}مسیریابی</button>` : ''}${(o.status === 'submitted' && own) || (is(ADMIN) && ['approved', 'shipped'].includes(o.status)) ? b('cancelled', 'لغو سفارش') : ''}</div>`, 'lg');
 }
 async function openCustomer(id) {
   const c = await api('/customers/' + id); S.cust = c;
   sheet(c.shop, h`<div class="row wrap">${bal(c.balance)}${c.kind ? h`<span class="tag">${c.kind}</span>` : ''}</div><dl class="kv">${[['صاحب', c.owner], ['تلفن', c.phone && h`<a href="tel:${latin(c.phone)}"><bdi>${c.phone}</bdi></a>`], ['منطقه', c.area], ['نشانی', c.address], ['سقف اعتبار', c.credit_limit ? money(c.credit_limit) : ''], ['یادداشت', c.note]].filter((x) => x[1]).map(([a, b]) => h`<dt>${a}</dt><dd>${b}</dd>`)}</dl>
-  <div class="df">${is(SELL) ? h`<button class="btn pri" data-do="custOrder" data-id="${c.id}">سفارش جدید</button><button class="btn" data-do="visitForm" data-id="${c.id}">ثبت ویزیت</button>` : ''}<button class="btn" data-do="payForm" data-id="${c.id}">ثبت دریافتی</button>${is(ISSUE) ? '' : h`<button class="btn" data-do="retForm" data-id="${c.id}">ثبت مرجوعی</button><button class="btn" data-do="custForm" data-id="${c.id}">ویرایش</button>${c.lat ? h`<button class="btn" data-do="nav" data-id="${c.id}">${icon('route')}مسیریابی</button>` : h`<button class="btn" data-do="placeSet" data-id="${c.id}">${icon('pin')}ثبت موقعیت</button>`}`}</div>
+  <div class="df">${is(SELL) ? h`<button class="btn pri" data-do="custOrder" data-id="${c.id}">سفارش جدید</button><button class="btn" data-do="visitForm" data-id="${c.id}">ثبت ویزیت</button>` : ''}<button class="btn" data-do="payForm" data-id="${c.id}">ثبت دریافتی</button>${is(ISSUE) ? '' : h`<button class="btn" data-do="retForm" data-id="${c.id}">ثبت مرجوعی</button><button class="btn" data-do="custForm" data-id="${c.id}">ویرایش</button>${mayDrop(c) && ![c.orders, c.payments, c.returns, c.visits].some((x) => x.length) ? h`<button class="btn" data-do="custDrop" data-id="${c.id}">${icon('trash')}پاک کردن</button>` : ''}${c.lat ? h`<button class="btn" data-do="nav" data-id="${c.id}">${icon('route')}مسیریابی</button>` : h`<button class="btn" data-do="placeSet" data-id="${c.id}">${icon('pin')}ثبت موقعیت</button>`}`}</div>
   <h3>سفارش‌ها</h3>${c.orders.length ? h`<div class="list">${c.orders.map(orderItem)}</div>` : h`<p class="mute">سفارشی ندارد.</p>`}<h3>دریافتی‌ها</h3>${c.payments.length ? h`<div class="list">${c.payments.map((p) => h`<div class="item"><span class="grow"><b>${money(p.amount)}</b><span>${p.method} · ${fday(p.created_at)}</span></span>${tag(PST[p.status])}</div>`)}</div>` : h`<p class="mute">دریافتی ندارد.</p>`}${c.returns.length ? h`<h3>مرجوعی‌ها</h3><div class="list">${c.returns.map((r) => h`<div class="item"><span class="grow"><b>${money(r.total)}</b><span>${fday(r.created_at)} · ${r.uname}</span></span>${tag(RST[r.status])}</div>`)}</div>` : ''}${is(ISSUE) ? '' : h`<h3>ویزیت‌ها</h3>${c.visits.length ? h`<div class="list">${c.visits.map(visitItem)}</div>` : h`<p class="mute">ویزیتی ندارد.</p>`}`}`, 'lg');
 }
 
@@ -605,22 +628,26 @@ const A = {
   customRange: () => sheet('بازه دلخواه', h`<form class="stack" data-form="range">${dateField('from', 'از تاریخ', S.from || monthStart())}${dateField('to', 'تا تاریخ', S.to || today())}${submit('نمایش')}</form>`),
   inc: (b) => { setQty(b.dataset.id, (S.cart.items[b.dataset.id] || 0) + 1); syncCart(openCart()); drawCart(); }, dec: (b) => { setQty(b.dataset.id, (S.cart.items[b.dataset.id] || 0) - 1); syncCart(openCart()); drawCart(); },
   rm: (b) => { syncCart(openCart()); setQty(b.dataset.id, 0); drawCart(); },
-  cartOpen: () => sheet('سبد سفارش', cartView()), cartCust: async () => { syncCart(openCart()); const c = await pickCustomer(); if (c) { S.cart.customer_id = c.id; saveCart(); drawCart(); } },
+  cartOpen: () => sheet('سبد سفارش', cartView()), cartCust: async () => { syncCart(openCart()); const c = await pickCustomer(S.cart.customer_id); if (c) { S.cart.customer_id = c.id; saveCart(); } if (S.page === 'sell') drawCart(); },
   cartClear: () => { S.cart = newCart(); saveCart(); render(); },
-  pickInto: async (b) => { const c = await pickCustomer(); if (c) { const f = b.closest('.f'); f.outerHTML = custField(c.id); } },
+  pickInto: async (b) => { const f = b.closest('.f'), now = +$('input[name=customer_id]', f).value, c = await pickCustomer(now); f.outerHTML = custField(c ? c.id : S.customers.some((x) => x.id === now) ? now : ''); },
+  sendDay: (b) => { syncCart(openCart()); S.cart.delivery_date = dayPlus(+b.dataset.n); saveCart(); drawCart(); },
+  prodDrop: async (b) => { const id = +b.dataset.id, p = S.products.find((x) => x.id === id); if (!await ask('پاک کردن محصول', `«${p.name}» از لیست محصولات پاک شود؟ این کار برگشت ندارد.`, 'پاک شود')) return; await api(`/products/${id}/delete`, {}); await done({}, 'محصول پاک شد.'); },
+  skinAuto: async (b) => { const f = b.closest('form'), i = $('[data-prev] img', f); await i.decode().catch(() => {}); setSkin(f, photoSkin(i)); },
+  custDrop: async (b) => { const id = +b.dataset.id, c = S.customers.find((x) => x.id === id); if (!await ask('پاک کردن مشتری', `«${c.shop}» از لیست مشتریان پاک شود؟ این کار برگشت ندارد.`, 'پاک شود')) return; await api(`/customers/${id}/delete`, {}); await dropped(id); close(); await go(); },
   order: (b) => openOrder(b.dataset.id), customer: (b) => openCustomer(b.dataset.id),
   askOk: async (b) => { const o = cur; b.disabled = true; try { for (const u of bosses()) await api('/messages', { channel: dm(u.id), body: `درخواست تأیید سفارش ${num(o.id)}\n${o.shop}${o.total ? ` · ${num(o.total)} تومان` : ''}` }); } catch (e) { b.disabled = false; throw e; } b.lastChild.textContent = 'درخواست فرستاده شد'; toast(`درخواست تأیید برای ${bosses().map(uname).join('، ')} فرستاده شد.`); },
   ordStatus: async (b) => {
-    const s = b.dataset.s, bad = s === 'rejected' || s === 'cancelled', r = await ask({ approved: 'تأیید سفارش', rejected: 'رد سفارش', cancelled: 'لغو سفارش', shipped: 'ارسال سفارش', delivered: 'تحویل سفارش' }[s], s === 'approved' ? 'با تأیید، مبلغ به حساب مشتری و مقدار از انبار کم می‌شود.' : bad ? 'این کار برگشت ندارد.' + (cur?.source === 'shop' ? ' علت را فروشگاه هم می‌بیند.' : '') : 'وضعیت سفارش تغییر می‌کند.', 'ادامه', 'pri', bad ? 'علت' : '');
+    const s = b.dataset.s, bad = s === 'rejected' || s === 'cancelled', r = await ask({ approved: 'تأیید سفارش', rejected: 'رد سفارش', cancelled: 'لغو سفارش', shipped: 'ارسال سفارش', delivered: 'تحویل سفارش' }[s], s === 'approved' ? 'با تأیید، مبلغ به حساب مشتری و مقدار از انبار کم می‌شود.' : bad ? 'این کار برگشت ندارد.' + ({ shop: ' علت را فروشگاه هم می‌بیند.', staff: ' علت را خریدار هم می‌بیند.' }[cur?.source] || '') : 'وضعیت سفارش تغییر می‌کند.', 'ادامه', 'pri', bad ? 'علت' : '');
     if (r === null) return; await api(`/orders/${b.dataset.id}/status`, { status: s, note: bad ? r : '' }); toast('وضعیت سفارش ثبت شد.'); await reload();
   },
-  ordEdit: () => { const o = cur; S.cart = { id: o.id, uid: uid(), customer_id: o.customer_id, items: Object.fromEntries(o.items.filter((i) => i.qty).map((i) => [i.product_id, i.qty])), pay_method: o.pay_method, discount: o.discount || '', note: o.note, delivery_date: o.delivery_date || '' }; saveCart(); close(); location.hash = '#/sell'; },
+  ordEdit: () => { const o = cur; S.cart = { id: o.id, uid: uid(), customer_id: o.customer_id, items: Object.fromEntries(o.items.filter((i) => i.qty).map((i) => [i.product_id, i.qty])), pay_method: o.pay_method, discount: o.discount || '', note: o.note, delivery_date: o.delivery_date || '', request_date: o.request_date || '' }; saveCart(); close(); location.hash = '#/sell'; },
   ordPrint: () => printOut(invoice(cur)), docPrint: () => printOut(h`${curDocs.map(docView)}`),
   docKind: (b) => { S.dk = b.dataset.k; render(); },
   docOpen: async (b) => showDoc(...await Promise.all(b.dataset.id.split(',').map((id) => api(`${shopMode() ? '/shop' : ''}/docs/${id}`)))),
   docIssue: async (b) => {
-    const { id, k, edit } = b.dataset, v = edit ? curDocs.find((d) => d.kind === 'waybill') : {};
-    if (k !== 'invoice') return sheet(edit ? 'ویرایش حواله' : `${k === 'both' ? 'حواله و فاکتور' : 'حواله'} سفارش ${num(+id)}`, h`<form class="stack" data-form="waybill"><input type="hidden" name="id" value="${id}"><input type="hidden" name="both" value="${k === 'both' ? 1 : ''}">${field('driver', 'نام راننده (اختیاری)', v.driver, 'maxlength="80"')}${field('plate', 'پلاک ماشین (اختیاری)', v.plate, 'maxlength="30"')}${area('note', 'توضیحات (اختیاری)', v.note)}${k === 'both' ? h`<p class="mute">راننده حواله را امضا می‌کند و فاکتور را برای مشتری می‌برد. بعد از صدور، شماره و مبلغ عوض نمی‌شود.</p>` : ''}${submit(edit ? 'ذخیره' : k === 'both' ? 'صدور هر دو' : 'صدور حواله')}</form>`);
+    const { id, k, edit, staff } = b.dataset, team = staff ? [] : S.users.filter((u) => u.role === 'driver' && u.status !== 'disabled'), v = edit ? curDocs.find((d) => d.kind === 'waybill') : {};
+    if (k !== 'invoice') return sheet(edit ? 'ویرایش حواله' : `${k === 'both' ? 'حواله و فاکتور' : 'حواله'} سفارش ${num(+id)}`, h`<form class="stack" data-form="waybill"><input type="hidden" name="id" value="${id}"><input type="hidden" name="both" value="${k === 'both' ? 1 : ''}">${team.length ? select('driver_id', 'راننده', [['', 'هنوز معلوم نیست، یا راننده بیرون از سامانه'], ...team.map((u) => [u.id, uname(u)])], v.id ? v.driver_id || '' : team.length === 1 ? team[0].id : '') : ''}<div data-outside ${staff || (v.id ? v.driver_id : team.length === 1) ? 'hidden' : ''}>${field('driver', 'نام راننده (اختیاری)', v.driver, 'maxlength="80"')}</div>${staff ? h`<p class="mute">خرید پرسنل است و در کارخانه تحویل می‌شود؛ راننده نمی‌خواهد.</p>` : field('plate', 'پلاک ماشین (اختیاری)', v.plate, 'maxlength="30"')}${area('note', 'توضیحات (اختیاری)', v.note)}${k === 'both' ? h`<p class="mute">بعد از صدور، انباردار و ${staff ? 'خریدار' : 'راننده'} هم حواله و فاکتور را می‌بینند. شماره و مبلغ عوض نمی‌شود.</p>` : ''}${submit(edit ? 'ذخیره' : k === 'both' ? 'صدور هر دو' : 'صدور حواله')}</form>`);
     if (!await ask('صدور فاکتور', `برای سفارش ${num(+id)} فاکتور فروش صادر شود؟ بعد از صدور، شماره و مبلغ آن عوض نمی‌شود.`, 'صدور فاکتور')) return;
     const d = await api(`/orders/${id}/docs`, { kind: 'invoice' }); await reload(); showDoc(d); toast(`فاکتور ${num(d.number)} صادر شد.`);
   },
@@ -631,7 +658,15 @@ const A = {
   payStatus: async (b) => { const g = b.dataset.s === 'confirmed'; if (!await ask(g ? 'تأیید وصول' : 'برگشت دریافتی', g ? 'مبلغ از بدهی مشتری کم می‌شود.' : 'این مبلغ در حساب مشتری حساب نمی‌شود.', g ? 'وصول شد' : 'برگشت خورد')) return; await api(`/payments/${b.dataset.id}/status`, { status: b.dataset.s }); toast('ثبت شد.'); const t = S.status; await boot(); S.status = t; await go(); },
   expForm: () => sheet('ثبت هزینه', h`<form class="stack" data-form="expense">${field('title', 'عنوان', '', 'required')}${select('category', 'دسته', ['حمل و نقل', 'مواد اولیه', 'بسته‌بندی', 'حقوق', 'تبلیغات', 'تعمیرات', 'سایر'])}${moneyF('amount', 'مبلغ')}${submit('ثبت هزینه')}</form>`),
   expDel: async (b) => { if (await ask('حذف هزینه', 'این هزینه از حساب‌ها حذف می‌شود.', 'حذف')) { await api(`/expenses/${b.dataset.id}/delete`, {}); await go(); } },
-  prodForm: (b) => { const p = S.products.find((x) => x.id === +b.dataset.id) || { active: 1, tint: 'navy', category: 'همبرگر', unit: 'بسته' }; sheet(p.id ? p.name : 'محصول جدید', h`<form class="stack" data-form="product">${p.id ? h`<input type="hidden" name="id" value="${p.id}">` : ''}${field('name', 'نام محصول', p.name, 'required')}${moneyF('price', 'قیمت هر واحد', p.price)}<div class="g2">${select('category', 'دسته', [...new Set(['همبرگر', 'سوسیس', 'کالباس', ...S.products.map((x) => x.category)])], p.category)}${select('unit', 'واحد فروش', [...new Set(['بسته', 'کیلوگرم', 'عدد', 'کارتن', p.unit])], p.unit)}${field('low_stock', 'هشدار موجودی کمتر از', p.low_stock || '', h`data-num inputmode="decimal"`)}${select('tint', 'رنگ کارت', [['navy', 'سرمه‌ای'], ['sky', 'آبی'], ['amber', 'نارنجی'], ['red', 'قرمز']], p.tint)}</div><label class="f"><span>عکس محصول (ترجیحاً PNG بدون پس‌زمینه)</span><input type="file" name="file" accept="image/*"></label><label class="row"><input type="checkbox" name="active" ${p.active ? 'checked' : ''} class="ck"> قابل سفارش باشد</label>${submit('ذخیره محصول')}</form>`); },
+  prodForm: (b) => {
+    const p = S.products.find((x) => x.id === +b.dataset.id) || { active: 1, tint: 'red', category: 'همبرگر', unit: 'بسته' }, own = !SKINS[p.tint];
+    const pickOr = (name, label, l, v) => h`<label class="f"><span>${label}</span><input name="${name}" value="${v}" list="dl-${name}" required maxlength="${name === 'unit' ? 20 : 40}" autocomplete="off"><datalist id="dl-${name}">${[...new Set(l)].map((x) => h`<option value="${x}">`)}</datalist></label>`;
+    sheet(p.id ? p.name : 'محصول جدید', h`<form class="stack" data-form="product">${p.id ? h`<input type="hidden" name="id" value="${p.id}">` : ''}
+      <div class="prodtop"><article class="p" data-prev style="${skin(p.tint)}"><span class="pic"><img src="${p.image || '/img/logo.webp'}" alt=""></span><div class="b"><h3>${p.name || 'نام محصول'}</h3></div></article>
+      <div class="stack"><label class="btn">${icon('image')}<span>${p.image ? 'عوض کردن عکس' : 'انتخاب عکس'}</span><input type="file" name="file" accept="image/*" class="hidefile"></label><p class="mute">عکس بدون پس‌زمینه (PNG) قشنگ‌تر می‌شود. رنگ کارت خودکار از روی پوسته محصول برداشته می‌شود.</p></div></div>
+      <fieldset class="f skins"><legend>رنگ پوسته</legend><div>${Object.entries(SKINS).map(([k, [n, x]]) => h`<label style="--c:${x}"><input type="radio" name="tint" value="${k}" ${k === p.tint ? 'checked' : ''}><i></i>${n}</label>`)}<label class="own" style="--c:${skinHex(p.tint)}"><input type="radio" name="tint" value="${skinHex(p.tint)}" ${own ? 'checked' : ''}><i><input type="color" data-own value="${skinHex(p.tint)}" aria-label="انتخاب رنگ دلخواه"></i>دلخواه</label></div><button type="button" class="btn sm" data-do="skinAuto">${icon('image')}از روی عکس</button></fieldset>
+      ${field('name', 'نام محصول', p.name, 'required maxlength="100"')}${moneyF('price', 'قیمت هر واحد', p.price)}<div class="g2">${pickOr('category', 'دسته', ['همبرگر', 'سوسیس', 'کالباس', ...S.products.map((x) => x.category)], p.category)}${pickOr('unit', 'واحد فروش', ['بسته', 'کیلوگرم', 'عدد', 'کارتن', ...S.products.map((x) => x.unit)], p.unit)}</div>${field('low_stock', 'هشدار موجودی کمتر از', p.low_stock || '', h`data-num inputmode="decimal"`)}<label class="row"><input type="checkbox" name="active" ${p.active ? 'checked' : ''} class="ck"> قابل سفارش باشد</label>${submit('ذخیره محصول')}</form>${p.id ? h`<button class="btn" data-do="prodDrop" data-id="${p.id}">${icon('trash')}پاک کردن محصول</button>` : ''}`);
+  },
   stockForm: (b) => sheet('ورود و خروج انبار', h`<form class="stack" data-form="stock">${select('product_id', 'محصول', S.products.map((p) => [p.id, `${p.name} (${p.unit})`]), +b.dataset.id)}${select('dir', 'نوع', [['1', 'ورود به انبار'], ['-1', 'خروج از انبار']])}${field('qty', 'مقدار', '', h`data-num inputmode="decimal" required autocomplete="off"`)}${select('reason', 'علت', ['تولید', 'ضایعات', 'اصلاح موجودی'])}<div class="stack" data-in>${field('code', 'شماره سری تولید', '', h`class="ltr" autocomplete="off" maxlength="40"`)}${dateField('produced', 'تاریخ تولید (اختیاری)')}${dateField('expires', 'تاریخ انقضا')}<p class="mute">بدون شماره سری هم ثبت می‌شود، ولی انقضایش کنترل نمی‌شود.</p></div><p class="mute" data-out hidden>این فرم برای جنس بدون سری است. خروج جنس دارای سری را از لیست سری‌ها ثبت کنید.</p>${submit('ثبت')}</form>`),
   nav: (b) => navTo(b.dataset.id), mapMe: () => showMe(),
   placePick: async (b) => {
@@ -652,14 +687,13 @@ const A = {
     })();
   },
   placeSet: async (b) => { const p = await pickPlace(S.customers.find((c) => c.id === +b.dataset.id)); if (!p) return; await api(`/customers/${b.dataset.id}/place`, p); if ($('#sheet').open) close(); toast('موقعیت ثبت شد.'); await reload(); },
-  shopLink: async () => { const l = location.origin + '/#/shop'; try { await navigator.clipboard.writeText(l); toast('لینک کپی شد.'); } catch { sheet('لینک ثبت‌نام فروشگاه‌ها', h`<div class="code" style="font-size:17px;letter-spacing:0">${l}</div>`); } },
   shopForm: (b) => { const s = S.data.find((x) => x.id === +b.dataset.id), team = S.users.filter((u) => u.status === 'active' && SELL.includes(u.role));
     sheet(s.shop, h`<form class="stack" data-form="shopOk"><input type="hidden" name="id" value="${s.id}"><dl class="kv"><dt>صاحب</dt><dd>${s.owner}</dd><dt>تلفن</dt><dd><a href="tel:${s.phone}"><bdi>${s.phone}</bdi></a></dd><dt>نشانی</dt><dd>${[s.area, s.address].filter(Boolean).join('، ')}</dd></dl>
     ${select('kind', `نوع مشتری (روی قیمت ویژه اثر دارد)${s.kind ? `، خودش گفته: ${s.kind}` : ''}`, [['', 'نامشخص'], ...KINDS], s.ckind || '')}
     ${select('visitor_id', 'همکار مسئول (فروش آنلاین به نام او ثبت می‌شود)', [['', 'خودکار (اول ویزیتور تلفنی)'], ...team.map((u) => [u.id, `${uname(u)}، ${ROLE[u.role]}`])], s.visitor_id || '')}
     ${select('link', 'حساب مشتری', [['same', `همین حساب: ${s.customer}`], ['old', 'وصل به یک مشتری قدیمی']], 'same')}<div class="stack" data-link="old" hidden>${custField(twin(s)?.id || '')}<p class="mute">سفارش‌های این حساب به مشتری قدیمی منتقل می‌شود و فروشگاه بدهی او را می‌بیند. اول با این شماره تماس بگیرید و مطمئن شوید خودش است.</p></div>${submit('ذخیره')}</form>`); },
   shopOff: async (b) => { if (await ask('غیرفعال کردن', 'این فروشگاه دیگر نمی‌تواند وارد شود. سفارش‌های قبلی‌اش می‌ماند.', 'غیرفعال شود')) { await api('/shops/' + b.dataset.id, { status: 'disabled' }); await reload(); poll(); } },
-  shopCode: async (b) => { if (await ask('کد تغییر رمز', 'کد یک‌بارمصرف تازه ساخته شود؟ کد قبلی باطل می‌شود.', 'ساخت کد')) showCode((await api(`/shops/${b.dataset.id}/code`, {})).code); },
+  shopCode: async (b) => { if (await ask('کلید تازه', 'برای این فروشگاه کلید تازه ساخته شود؟ کلید قبلی از کار می‌افتد و اگر جایی وارد مانده، بیرون می‌آید.', 'ساخت کلید')) showKey((await api(`/shops/${b.dataset.id}/code`, {})).code, S.data.find((x) => x.id === +b.dataset.id)?.shop); },
   authSide: (b) => { S.auth = ''; if (b.dataset.s !== 'shop') store.del('mode'); location.hash = b.dataset.s === 'shop' ? '#/shop' : '#/'; auth(); },
   batch: async (b) => { const x = await api('/batches/' + b.dataset.id); S.bt = x; sheet(`${x.name}، سری ${x.code}`, h`<div class="row wrap">${expTag(x)}</div><dl class="kv"><dt>موجودی این سری</dt><dd>${num(x.qty)} ${x.unit}</dd>${x.produced ? h`<dt>تولید</dt><dd>${fdate(x.produced)}</dd>` : ''}<dt>انقضا</dt><dd>${fdate(x.expires)}</dd></dl>
     ${x.qty && is(['warehouse']) ? h`<form class="card stack" data-form="batchOut"><h3>خروج از این سری</h3><div class="g2">${field('qty', `مقدار (${x.unit})`, '', h`data-num inputmode="decimal" required autocomplete="off"`)}${select('reason', 'علت', ['ضایعات', 'منقضی شده', 'اصلاح موجودی'])}</div>${submit('ثبت خروج')}</form>` : ''}
@@ -669,7 +703,7 @@ const A = {
   retAdd: () => $('[data-rows]').insertAdjacentHTML('beforeend', retRow()), retDel: (b) => { if ($$('[data-rows] .rl').length > 1) b.closest('.rl').remove(); },
   retNo: async (b) => { const n = await ask('رد مرجوعی', 'این کار برگشت ندارد.', 'رد مرجوعی', 'pri', 'علت'); if (n === null) return; await api(`/returns/${b.dataset.id}/status`, { status: 'rejected', note: n }); toast('مرجوعی رد شد.'); await reload(); },
   promoForm: (b) => { const r = S.promos.find((x) => x.id === +b.dataset.id) || { type: 'gift', active: 1 }, ps = S.products.map((p) => [p.id, `${p.name} (${p.unit})`]);
-    sheet(r.id ? 'ویرایش طرح' : 'طرح جدید', h`<form class="stack" data-form="promo">${r.id ? h`<input type="hidden" name="id" value="${r.id}">` : ''}<div class="g2">${select('type', 'نوع طرح', [['gift', 'اشانتیون (هدیه)'], ['tier', 'قیمت ویژه یا پلکانی']], r.type)}${select('product_id', 'محصول', ps, r.product_id)}${select('customer_kind', 'برای چه مشتریانی', [['', 'همه مشتریان'], ...KINDS], r.customer_kind)}${field('min_qty', 'از چه مقداری', r.min_qty || '', h`data-num inputmode="decimal" required autocomplete="off"`)}</div>
+    sheet(r.id ? 'ویرایش طرح' : 'طرح جدید', h`<form class="stack" data-form="promo">${r.id ? h`<input type="hidden" name="id" value="${r.id}">` : ''}<div class="g2">${select('type', 'نوع طرح', [['gift', 'اشانتیون (هدیه)'], ['tier', 'قیمت ویژه یا پلکانی']], r.type)}${select('product_id', 'محصول', ps, r.product_id)}${select('customer_kind', 'برای چه مشتریانی', [['', 'همه مشتریان'], ...KINDS, 'پرسنل'], r.customer_kind)}${field('min_qty', 'از چه مقداری', r.min_qty || '', h`data-num inputmode="decimal" required autocomplete="off"`)}</div>
     <div class="g2" data-type="tier" ${r.type === 'tier' ? '' : 'hidden'}>${moneyF('price', 'قیمت ویژه هر واحد', r.price)}</div><div class="g2" data-type="gift" ${r.type === 'gift' ? '' : 'hidden'}>${select('gift_product_id', 'محصول هدیه', ps, r.gift_product_id)}${field('gift_qty', 'مقدار هدیه', r.gift_qty || '', h`data-num inputmode="decimal" autocomplete="off"`)}</div>
     <p class="mute" data-type="gift" ${r.type === 'gift' ? '' : 'hidden'}>هدیه به ازای هر بار رسیدن به مقدار بالا حساب می‌شود: «از ۱۰» یعنی ۲۰ تا، دو برابر هدیه.</p><p class="mute" data-type="tier" ${r.type === 'tier' ? '' : 'hidden'}>برای قیمت همیشگی عمده‌فروش، مقدار را ۱ و مشتری را «عمده‌فروش» بگذارید.</p>
     ${dateField('starts', 'شروع (اختیاری)', r.starts)}${dateField('ends', 'پایان (اختیاری)', r.ends)}<label class="row"><input type="checkbox" name="active" class="ck" ${r.active ? 'checked' : ''}> فعال باشد</label>${submit('ذخیره طرح')}</form>`); },
@@ -688,29 +722,63 @@ const A = {
   logout: async () => { const n = queue().length; if (n && !await ask('خروج از حساب', `${num(n)} مورد هنوز ارسال نشده. با ورود دوباره شما روی همین دستگاه ارسال می‌شود.`, 'خروج')) return; try { await api('/logout', {}); } catch (e) { if (e instanceof Offline) return toast('برای خروج باید اینترنت وصل باشد.', 'bad'); } mute(); store.del('boot'); stopPoll(); Object.assign(S, { me: null, cart: null, page: '', unread: {} }); location.hash = ''; auth(); },
   finCsv: () => { const d = S.data, j = (s) => g2j(s).join('/'); csv('miran-finance', ['نوع', 'عنوان', 'مبلغ', 'روش یا دسته', 'وضعیت', 'سررسید', 'ثبت‌کننده', 'تاریخ'], [...d.payments.map((p) => ['دریافتی', p.shop, p.amount, p.method, PST[p.status][0], p.due_date ? j(p.due_date) : '', p.uname, j(p.created_at)]), ...d.expenses.map((e) => ['هزینه', e.title, e.amount, e.category, '', '', e.uname, j(e.created_at)]), ...d.debts.map((c) => ['مانده مشتری', c.shop, c.balance, '', '', '', '', ''])]); },
   repCsv: () => { const d = S.data; csv('miran-report', ['بخش', 'نام', 'تعداد سفارش', 'مقدار', 'واحد', 'مبلغ', 'هدیه', 'علت'], [...d.products.map((r) => ['محصول', r.name, r.n, r.q, r.unit, r.v, r.g]), ...d.returns.map((r) => ['مرجوعی', r.name, '', r.q, r.unit, r.v, '', r.reason]), ...d.team.map((r) => ['کاربر', r.name, r.n, '', '', r.v]), ...d.customers.map((r) => ['مشتری', r.name, r.n, '', '', r.v])]); },
-  authTab: (b) => { S.auth = b.dataset.t; auth(); }, authCode: () => { S.auth = 'code'; auth(); },
+  authTab: (b) => { S.auth = b.dataset.t; auth(); },
   dbTable: async (b) => dbTable(b.dataset.t), dbCode: async (b) => showCode((await api('/db/code', { id: +b.dataset.id })).code),
   dbExport: async () => save(`miran-backup-${today()}.json`, JSON.stringify(await api('/db/export'), null, 1), 'application/json'), dbOut: async () => { await api('/db/logout', {}); dbConsole(); },
 };
-const showCode = (c, who) => sheet(who || 'کد تازه', h`<p>${c.includes('-') ? 'این کد را فقط به خود همکار بدهید؛ هر کس کد را داشته باشد با نام او وارد می‌شود. در صفحه ورود «همکار میران» را بزند و کد را وارد کند. هر بار خارج شد، همین کد دوباره کار می‌کند. کد را جایی نگه دارید، دوباره نشان داده نمی‌شود.' : 'این کد را فقط به خود مشتری بدهید. تا ۷ روز و فقط یک بار کار می‌کند. در صفحه ورود «کد فعال‌سازی دارم» را بزند و رمز تازه بگذارد.'}</p><div class="code">${c}</div><button class="btn" data-do="copyKey" data-k="${c}">کپی</button>`);
+const showCode = (c, who) => sheet(who || 'کد تازه', h`<p>این کد را فقط به خود همکار بدهید؛ هر کس کد را داشته باشد با نام او وارد می‌شود. در صفحه ورود «همکار میران» را بزند و کد را وارد کند. هر بار خارج شد، همین کد دوباره کار می‌کند. کد را جایی نگه دارید، دوباره نشان داده نمی‌شود.</p><div class="code">${c}</div><button class="btn" data-do="copyKey" data-k="${c}">کپی</button>`);
+/** A product photo, small enough for a weak line. iPhones cannot write WebP: there a see-through picture stays PNG and a photo becomes JPEG. */
 async function shrink(file) {
   const u = URL.createObjectURL(file), i = new Image(); i.src = u; try { await i.decode(); } catch { throw new Error('این عکس خوانده نشد.'); } finally { URL.revokeObjectURL(u); }
-  const k = Math.min(1, 700 / Math.max(i.naturalWidth, i.naturalHeight)), c = document.createElement('canvas'); c.width = Math.round(i.naturalWidth * k); c.height = Math.round(i.naturalHeight * k); c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
-  return c.toDataURL('image/webp', .85); // Safari falls back to PNG, which keeps transparency too
+  for (let max = 480; ; max *= .8) {
+    const k = Math.min(1, max / Math.max(i.naturalWidth, i.naturalHeight)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(i.naturalWidth * k)); c.height = Math.max(1, Math.round(i.naturalHeight * k));
+    const x = c.getContext('2d'); x.drawImage(i, 0, 0, c.width, c.height); let out = c.toDataURL('image/webp', .84);
+    if (!out.startsWith('data:image/webp')) { const px = x.getImageData(0, 0, c.width, c.height).data; let clear = false; for (let n = 3; n < px.length && !clear; n += 4) clear = px[n] < 250; if (!clear) out = c.toDataURL('image/jpeg', .85); }
+    if (out.length < 3e5 || max < 200) return out;
+  }
+}
+/** The colour a packaging has most of, mainly along its outline, since the middle shows food and print. White, grey, shadows and see-through parts do not count. */
+function photoSkin(img) {
+  const c = document.createElement('canvas'), k = 72 / Math.max(img.naturalWidth, img.naturalHeight, 1), W = c.width = Math.max(1, Math.round(img.naturalWidth * k)), H = c.height = Math.max(1, Math.round(img.naturalHeight * k));
+  const x = c.getContext('2d'); x.drawImage(img, 0, 0, W, H); const d = x.getImageData(0, 0, W, H).data, bins = Array.from({ length: 24 }, () => [0, 0, 0, 0]);
+  for (let y = 0; y < H; y++) {
+    let a = 0, z = W - 1; while (a < W && d[(y * W + a) * 4 + 3] < 200) a++; while (z > a && d[(y * W + z) * 4 + 3] < 200) z--;
+    for (let q = a; q <= z; q++) {
+      const i = (y * W + q) * 4, r = d[i], g = d[i + 1], b = d[i + 2], hi = Math.max(r, g, b), s = hi - Math.min(r, g, b); if (d[i + 3] < 200 || hi < 45 || s < 36 || s / hi < .3) continue;
+      const hue = ((hi === r ? (g - b) / s : hi === g ? 2 + (b - r) / s : 4 + (r - g) / s) + 6) % 6, o = bins[Math.round(hue * 4) % 24], w = (s / hi) ** 2 * (Math.min(q - a, z - q) < (z - a) * .16 ? 5 : 1); o[0] += w; o[1] += r * w; o[2] += g * w; o[3] += b * w;
+    }
+  }
+  const best = bins.map((_, n) => [0, 1, 2, 3].map((v) => bins[(n + 23) % 24][v] + bins[n][v] + bins[(n + 1) % 24][v])).sort((a, b) => b[0] - a[0])[0]; if (best[0] < 12) return 'silver';
+  // A photo is duller than the print itself, so a close ready colour is the better match.
+  const rgb = best.slice(1).map((v) => v / best[0]), hsv = ([r, g, b]) => { const hi = Math.max(r, g, b), s = hi - Math.min(r, g, b); return [((hi === r ? (g - b) / s : hi === g ? 2 + (b - r) / s : 4 + (r - g) / s) + 6) % 6 * 60, s / hi, hi / 255]; }, [h0, s0, v0] = hsv(rgb);
+  const near = Object.entries(SKINS).filter(([n]) => n !== 'silver').map(([n, [, e]]) => { const [h1, s1, v1] = hsv([1, 3, 5].map((q) => parseInt(e.slice(q, q + 2), 16))), dh = Math.abs(h1 - h0); return [Math.min(dh, 360 - dh) / 22 + Math.abs(s1 - s0) * .8 + (n === 'brown' ? .6 : 0) + Math.abs(v1 - Math.min(1, v0 * 1.3)) * 1.6, n]; }).sort((a, b) => a[0] - b[0])[0];
+  return near[0] < 1.6 ? near[1] : '#' + rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+}
+function setSkin(f, t) {
+  const own = $('.skins .own', f), hex = skinHex(t);
+  if (SKINS[t]) $(`.skins input[value="${t}"]`, f).checked = true; else { own.style.setProperty('--c', hex); $('input[type=radio]', own).value = hex; $('input[type=color]', own).value = hex; $('input[type=radio]', own).checked = true; }
+  $('[data-prev]', f).style.cssText = skin(t);
 }
 const needCust = (d) => { if (!d.customer_id) throw new Error('مشتری را انتخاب کنید.'); };
 const done = async (r, msg) => { close(); toast(r.queued ? 'اینترنت وصل نیست؛ روی دستگاه ذخیره شد و خودکار ارسال می‌شود.' : msg); if (r.queued) render(); else await reload(); };
 const phoneOf = (v) => { let p = latin(v).replace(/\D/g, ''); if (p.startsWith('0098')) p = p.slice(4); else if (p.startsWith('98')) p = p.slice(2); if (p.length === 10) p = '0' + p; if (!/^09\d{9}$/.test(p)) throw new Error('شماره موبایل باید ۱۱ رقم باشد و با ۰۹ شروع شود.'); return p; };
 const SUB = {
-  async login(d) { if (!side()) await api('/login', { code: d.code }); else { const phone = phoneOf(d.phone); await api('/shop/login', { phone, key: await stretch(phone, d.pass) }); } await enter(); },
-  async register(d) { const phone = phoneOf(d.phone); if (latin(d.pass) !== latin(d.pass2)) throw new Error('دو رمز یکی نیستند.');
-    try { await api('/shop/register', { ...d, ...place(d), phone, pass: undefined, pass2: undefined, key: await stretch(phone, d.pass) }); S.auth = ''; await enter(); } catch (e) { if (e.data?.needCode) { S.auth = 'code'; S.phone = phone; auth(e.message); return; } throw e; } },
-  async waybill(d) { const r = await api(`/orders/${d.id}/docs`, { kind: 'waybill', driver: d.driver, plate: d.plate, note: d.note }), inv = d.both ? await api(`/orders/${d.id}/docs`, { kind: 'invoice' }) : null; await reload(); showDoc(...[r, inv].filter(Boolean)); toast(inv ? `حواله ${num(r.number)} و فاکتور ${num(inv.number)} صادر شد.` : `حواله ${num(r.number)} ذخیره شد.`); },
+  // One code box for everybody: the server says whether it was a colleague's code or a shop's key, and the page follows.
+  async login(d) {
+    if (d.pass) { const phone = phoneOf(d.phone); await api('/shop/login', { phone, key: await stretch(phone, d.pass) }); return enter(); }
+    const r = await api('/login', { code: d.code }), sh = !!r.shop; S.key = '';
+    if (sh !== shopMode()) history.replaceState(null, '', sh ? '#/shop' : '#/'); if (!sh) store.del('mode');
+    if (r.need) { S.need = r.need; S.key = d.code; S.auth = 'join'; return auth(); }
+    S.auth = ''; await enter();
+  },
+  async join(d) { await api('/shop/join', { ...d, ...place(d), phone: phoneOf(d.phone), code: S.key }); Object.assign(S, { auth: '', need: null, key: '' }); await enter(); toast('خوش آمدید. محصول‌ها را انتخاب کنید و سفارش بدهید.'); },
+  async waybill(d) { const r = await api(`/orders/${d.id}/docs`, { kind: 'waybill', driver_id: d.driver_id, driver: d.driver_id ? '' : d.driver, plate: d.plate, note: d.note }), inv = d.both ? await api(`/orders/${d.id}/docs`, { kind: 'invoice' }) : null; await reload(); showDoc(...[r, inv].filter(Boolean)); toast(inv ? `حواله ${num(r.number)} و فاکتور ${num(inv.number)} صادر شد.` : `حواله ${num(r.number)} ذخیره شد.`); },
   async userNew(d) { const r = await api('/users', d); await reload(); showCode(r.code, `${d.first} ${d.last}`.trim() + '، ' + ROLE[d.role]); },
   async range(d) { if (!d.from || !d.to || d.from > d.to) throw new Error('بازه تاریخ درست نیست.'); S.from = d.from; S.to = d.to; close(); await go(); },
   async order(d, f) {
     syncCart(f); const c = S.cart, l = cartLines(); if (!c.customer_id) throw new Error('مشتری را انتخاب کنید.'); if (!l.length) throw new Error('حداقل یک محصول انتخاب کنید.');
-    const body = { uid: c.uid, customer_id: c.customer_id, pay_method: c.pay_method, discount: d.discount || 0, note: c.note, delivery_date: d.delivery_date, items: l.filter((x) => x.q).map((x) => ({ product_id: x.p.id, qty: x.q })) };
+    const asked = d.request_date || today(); if (!d.delivery_date) throw new Error('تاریخ ارسال را انتخاب کنید.'); if (asked > today()) throw new Error('تاریخ درخواست نمی‌تواند بعد از امروز باشد.'); if (d.delivery_date < asked) throw new Error('تاریخ ارسال نمی‌تواند قبل از تاریخ درخواست باشد.');
+    const body = { uid: c.uid, customer_id: c.customer_id, pay_method: c.pay_method, discount: d.discount || 0, note: c.note, delivery_date: d.delivery_date, request_date: asked, items: l.filter((x) => x.q).map((x) => ({ product_id: x.p.id, qty: x.q })) };
     const r = c.id ? await api('/orders/' + c.id, body) : await send('/orders', body, `سفارش ${S.customers.find((x) => x.id === c.customer_id)?.shop || ''}`);
     S.cart = newCart(); saveCart(); if (r.queued) return done(r); if ($('#sheet').open) close(); toast(`سفارش ${num(r.id)} ثبت شد.`); location.hash = '#/orders';
   },
@@ -752,12 +820,16 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.matches('[data-search]')) { S.q = t.value; render(); }
+  if (t.matches('[data-own]')) setSkin(t.form, t.value.toLowerCase());
+  if (t.name === 'name' && t.closest('[data-form=product]')) $('[data-prev] h3', t.form).textContent = t.value || 'نام محصول';
   if (t.matches('[data-money]')) { const n = latin(t.value).replace(/\D/g, '').slice(0, 13); t.value = n ? num(+n) : ''; }
   if (t.name === 'discount' && t.closest('[data-form=order]')) { const d = Math.min(100, +latin(t.value) || 0); $('[data-total]', t.form).innerHTML = money(Math.round(cartSum() * (1 - d / 100))); }
 });
 document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.id === 'att-pic' || t.id === 'att-doc') { const l = [...t.files]; t.value = ''; addFiles(l, t.id === 'att-pic'); }
+  else if (t.name === 'tint') setSkin(t.form, t.value);
+  else if (t.name === 'file' && t.closest('[data-form=product]') && t.files[0]) { const i = $('[data-prev] img', t.form), u = i.src = URL.createObjectURL(t.files[0]); i.decode().then(() => setSkin(t.form, photoSkin(i)), () => toast('این عکس خوانده نشد.', 'bad')).finally(() => URL.revokeObjectURL(u)); }
   else if (t.id === 'salesM') pickMonth(t.value);
   else if (t.id === 'asRole') asRole(t.value);
   else if (t.matches('[data-qty]')) { syncCart(openCart()); setQty(t.dataset.qty, +latin(t.value).replace(/[^\d.]/g, '')); setTimeout(drawCart); }
@@ -768,6 +840,7 @@ document.addEventListener('change', (e) => {
   if (t.name === 'dir') { $('[data-in]', t.form).hidden = t.value !== '1'; $('[data-out]', t.form).hidden = t.value === '1'; }
   if (t.dataset.k === 'product_id') $('[data-k=batch_id]', t.closest('.rl')).innerHTML = h`${batchOpts(t.value)}`;
   if (t.matches('[data-area]') && t.value) { const a = S.customers.filter((c) => c.area === t.value && !S.re.includes(c.id)); S.re.push(...a.map((c) => c.id)); toast(`${num(a.length)} مشتری اضافه شد.`); routeSheet(); }
+  if (t.name === 'driver_id') $('[data-outside]', t.form).hidden = !!t.value;
   if (t.name === 'method') $('[data-due]', t.form).hidden = t.value !== 'چک';
 });
 // On a computer a file can also be dropped on the conversation, and a copied picture pasted into it.
@@ -778,6 +851,9 @@ for (const n of ['dragleave', 'drop']) document.addEventListener(n, (e) => { if 
 document.addEventListener('drop', (e) => { if (!e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); if (talking()) addFiles([...e.dataTransfer.files], true); });
 addEventListener('hashchange', go); addEventListener('online', poll); document.addEventListener('visibilitychange', poll);
 
+const pages = loadPages({ S, A, SUB, is, api, sheet, close, ask, go, render, head, tag, empty, select, field, submit, uname, docBtns, custField, ADMIN, SELL, ROLE, KINDS }), { drawTrip, showKey } = pages;
+const own = ownPages({ S, A, SUB, api, sheet, close, ask, go, render, head, tag, empty, select, area, submit, invoice, docBtns, uname, ST, PAY });
+for (const p of [pages, own]) { Object.assign(LOAD, p.LOAD); Object.assign(PAGE, p.PAGE); } Object.assign(DEEP, own.DEEP);
 const twin = (s) => S.customers.find((c) => c.id !== s.customer_id && latin(c.phone).replace(/\D/g, '') === s.phone);
 
 // ---------- sign in ----------
@@ -786,6 +862,9 @@ const side = () => (shopMode() ? '/shop' : '');
 const enter = () => { if (!shopMode()) return start(); store.set('mode', 'shop'); return shopGo(); };
 let portal;
 async function shopGo() {
+  // A link sent by the factory carries the key: it is filled in, and only the button is left to press.
+  const k = /^#\/shop\/key\/([A-Za-z0-9]{4})-?([A-Za-z0-9]{4})$/.exec(location.hash);
+  if (k) { S.key = `${k[1]}-${k[2]}`.toUpperCase(); S.auth = 'key'; history.replaceState(null, '', '#/shop'); return auth(); }
   portal ||= shopPortal({ A, SUB, api, sheet, close, ask, tag, empty, select, area, field, submit, invoice, docBtns, ST, PST, PAY, onOut: () => { store.del('mode'); location.hash = '#/shop'; auth(); } });
   try { await portal.go(); } catch (e) { if (e.status === 401) return $('.auth')?.dataset.side === 'shop' ? undefined : auth(); /* the form is there already and may have text in it */ $('#app').innerHTML = h`<main style="max-width:460px;margin:auto"><div class="card">${empty('wifi', e.message, h`<button class="btn" data-do="shopRetry">تلاش دوباره</button>`)}</div></main>`; }
 }
@@ -793,21 +872,22 @@ A.shopRetry = shopGo; Object.assign(A, noteActs);
 setInterval(() => portal && shopMode() && portal.refresh().catch(() => {}), 40000);
 // The test copy (miran-test.*) has its own database with sample data and one-tap sign-in; none of these accounts exist on the real site.
 const DEMO = location.hostname.startsWith('miran-test.');
-const DEMO_USERS = ['مدیر', 'مدیر فروش', 'ویزیتور تلفنی', 'ویزیتور حضوری', 'حسابدار', 'انباردار'].map((n, i) => ['DEMO-000' + (i + 1), n]);
+const DEMO_USERS = ['مدیر', 'مدیر فروش', 'ویزیتور تلفنی', 'ویزیتور حضوری', 'حسابدار', 'انباردار', 'راننده'].map((n, i) => ['DEMO-000' + (i + 1), n]);
 A.demoIn = async (b) => { const f = $('.auth form'); if (f.elements.code) f.elements.code.value = b.dataset.p; else { f.elements.phone.value = b.dataset.p; f.elements.pass.value = 'miran-test'; } f.requestSubmit($('.formerr+button', f)); };
 if (DEMO) document.body.insertAdjacentHTML('beforeend', '<div class="ribbon">نسخه آزمایشی</div>');
 function auth(err = '') {
   const sh = shopMode();
-  const m = sh ? S.auth || 'login' : 'login', pw = (n, l, ac) => field(n, l, '', h`type="password" class="ltr" minlength="8" required autocomplete="${ac}"`), ph = field('phone', 'شماره موبایل', S.phone || '', h`type="tel" class="ltr" required autocomplete="username" placeholder="09…"`);
+  const m = sh ? (S.auth === 'join' && !S.need ? 'key' : S.auth || 'key') : 'key', n = S.need || {};
   const who = h`<div class="who"><button type="button" data-do="authSide" data-s="staff" aria-pressed="${!sh}">${icon('users')}همکار میران</button><button type="button" data-do="authSide" data-s="shop" aria-pressed="${sh}">${icon('shop')}مشتری / فروشگاه</button></div>`;
-  // Staff only type their code; the system knows who it belongs to.
-  const body = !sh ? h`<form data-form="login">${who}<div><h1>ورود همکاران</h1><p class="mute">کد خودتان را وارد کنید. سیستم شما را می‌شناسد.</p></div>${field('code', 'کد ورود', '', h`class="ltr codein" required autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" placeholder="XXXX-XXXX"`)}${signBtn('ورود')}<p class="mute">کد ندارید یا گمش کرده‌اید؟ از مدیر بگیرید.</p></form>`
-    : h`<form data-form="${m === 'login' ? 'login' : 'register'}">${who}<div><h1>${m === 'login' ? 'ورود مشتریان' : m === 'code' ? 'فعال‌سازی حساب' : 'ثبت‌نام مشتریان'}</h1>${m === 'register' ? h`<p class="mute">چند لحظه بیشتر طول نمی‌کشد. بعدش مستقیم سفارش می‌دهید.</p>` : ''}${m === 'code' ? h`<p class="mute">کد یک‌بارمصرف را وارد کنید و رمز تازه بگذارید.</p>` : ''}</div>
-      ${m === 'code' ? '' : h`<div class="seg"><button type="button" data-do="authTab" data-t="login" aria-pressed="${m === 'login'}">ورود</button><button type="button" data-do="authTab" data-t="register" aria-pressed="${m === 'register'}">ثبت‌نام</button></div>`}
-      ${m === 'register' ? h`${field('shop', 'نام فروشگاه', '', h`required maxlength="100" autocomplete="organization"`)}${field('owner', 'نام و نام خانوادگی', '', h`required maxlength="80" autocomplete="name"`)}<div class="g2" style="grid-template-columns:1fr 1fr">${select('kind', 'نوع فروشگاه', [['', 'انتخاب'], ...KINDS])}${field('area', 'منطقه', '', h`maxlength="60"`)}</div>${field('address', 'نشانی', '', h`required maxlength="300" autocomplete="street-address"`)}${placeField()}` : ''}${ph}${m === 'code' ? field('code', 'کد فعال‌سازی', '', h`inputmode="numeric" class="ltr" required autocomplete="one-time-code"`) : ''}
-      ${m === 'login' ? pw('pass', 'رمز عبور', 'current-password') : [pw('pass', 'رمز عبور (حداقل ۸ حرف)', 'new-password'), pw('pass2', 'تکرار رمز', 'new-password')]}${signBtn(m === 'login' ? 'ورود' : m === 'code' ? 'فعال‌سازی و ورود' : 'ثبت‌نام', m === 'register' ? 'cust' : 'enter')}
-      <div class="xtra"><button type="button" class="btn x-code" data-do="${m === 'code' ? 'authTab' : 'authCode'}" data-t="login">${icon(m === 'code' ? 'back' : 'key')}${m === 'code' ? 'برگشت به ورود' : 'کد فعال‌سازی دارم'}</button><button type="button" class="btn x-guide" data-do="guide" data-shop="1">${icon('down')}راهنمای ثبت‌نام و سفارش (PDF)</button></div></form>`;
-  const demo = DEMO && m === 'login' ? h`<div class="box demo"><b>ورود سریع آزمایشی</b><div class="df">${(sh ? [['09000000011', 'فروشگاه نمونه']] : DEMO_USERS).map(([p, n]) => h`<button class="btn sm" data-do="demoIn" data-p="${p}">${n}</button>`)}</div></div>` : '';
+  // Everybody types only a code: a colleague's own code, or the key a shop got from the managers.
+  const code = field('code', sh ? 'کلید خرید' : 'کد ورود', sh ? S.key || '' : '', h`class="ltr codein" required autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" placeholder="XXXX-XXXX"`);
+  const foot = (to, ic, t) => h`<div class="xtra"><button type="button" class="btn x-code" data-do="authTab" data-t="${to}">${icon(ic)}${t}</button><button type="button" class="btn x-guide" data-do="guide" data-shop="1">${icon('down')}راهنمای ورود و سفارش (PDF)</button></div>`;
+  const body = !sh ? h`<form data-form="login">${who}<div><h1>ورود همکاران</h1><p class="mute">کد خودتان را وارد کنید. سیستم شما را می‌شناسد.</p></div>${code}${signBtn('ورود')}<p class="mute">کد ندارید یا گمش کرده‌اید؟ از مدیر بگیرید.</p></form>`
+    : m === 'join' ? h`<form data-form="join">${who}<div><h1>به میران خوش آمدید</h1><p class="mute">فقط همین یک بار مشخصات فروشگاه را کامل کنید. بعدش مستقیم سفارش می‌دهید.</p></div>
+      ${field('shop', 'نام فروشگاه', n.shop, h`required maxlength="100" autocomplete="organization"`)}${field('owner', 'نام و نام خانوادگی', n.owner, h`required maxlength="80" autocomplete="name"`)}${field('phone', 'شماره موبایل', n.phone, h`type="tel" class="ltr" required autocomplete="tel" placeholder="09…"`)}<div class="g2" style="grid-template-columns:1fr 1fr">${select('kind', 'نوع فروشگاه', [['', 'انتخاب'], ...KINDS], n.kind)}${field('area', 'منطقه', n.area, h`maxlength="60"`)}</div>${field('address', 'نشانی', n.address, h`required maxlength="300" autocomplete="street-address"`)}${placeField(n.lat)}${signBtn('ورود به خرید محصول', 'cart')}${foot('key', 'back', 'برگشت به ورود با کلید')}</form>`
+    : m === 'pass' ? h`<form data-form="login">${who}<div><h1>ورود با شماره و رمز</h1><p class="mute">برای مشتری‌هایی که قبلاً با شماره و رمز ثبت‌نام کرده‌اند.</p></div>${field('phone', 'شماره موبایل', '', h`type="tel" class="ltr" required autocomplete="username" placeholder="09…"`)}${field('pass', 'رمز عبور', '', h`type="password" class="ltr" minlength="8" required autocomplete="current-password"`)}${signBtn('ورود')}${foot('key', 'key', 'ورود با کلید خرید')}</form>`
+      : h`<form data-form="login">${who}<div><h1>ورود مشتریان</h1><p class="mute">کلیدی را که از کارخانه میران گرفته‌اید وارد کنید.</p></div>${code}${signBtn('ورود')}<p class="mute">کلید ندارید یا گمش کرده‌اید؟ از کارخانه یا ویزیتور خودتان بگیرید.</p>${foot('pass', 'phone', 'ورود با شماره و رمز')}</form>`;
+  const demo = DEMO && m !== 'join' ? h`<div class="box demo"><b>ورود سریع آزمایشی</b><div class="df">${(sh ? [m === 'pass' ? ['09000000011', 'فروشگاه نمونه'] : ['DEMO-0011', 'فروشگاه نمونه']] : DEMO_USERS).map(([p, n]) => h`<button class="btn sm" data-do="demoIn" data-p="${p}">${n}</button>`)}</div></div>` : '';
   const side = h`${body}${demo}${inApp() || DEMO ? '' : h`<div class="box inst">${installBox()}</div>`}`, there = $('.auth>.form');
   // Switching between the forms leaves the brand panel alone, so its opening movement runs once.
   if (there) there.innerHTML = side; else $('#app').innerHTML = h`<div class="auth"><section class="form">${side}</section>${brand()}</div>`;
@@ -825,7 +905,14 @@ async function dbTable(t) {
   const r = await api('/db/table/' + t); for (const c of $$('.chip')) c.setAttribute('aria-pressed', c.dataset.t === t);
   $('#tbl').innerHTML = r.length ? h`<div class="tw" dir="ltr"><table><thead><tr>${Object.keys(r[0]).map((k) => h`<th>${k}</th>`)}${t === 'users' ? h`<th></th>` : ''}</tr></thead><tbody>${r.map((x) => h`<tr>${Object.values(x).map((v) => h`<td>${v ?? '—'}</td>`)}${t === 'users' ? h`<td><button class="btn sm" data-do="dbCode" data-id="${x.id}">کد</button></td>` : ''}</tr>`)}</tbody></table></div>` : h`${empty('db', 'این جدول خالی است.')}`;
 }
-async function start() { if (!await boot()) return auth(); startPoll(); await go(); }
+/** Whoever was signed in on this device sees the page at once from the last data; the fresh data takes its place when it arrives. */
+async function start() {
+  const b = store.get('boot'), role = b?.me?.role; let first;
+  if (role && !b.me.trial) { Object.assign(S, b, { stale: false }); first = go(); }
+  if (!await boot()) return auth(); startPoll();
+  if (!first || S.me.role !== role) return go();
+  await first; if (S.me && !$('#sheet').open && !$('#picker').open && !document.activeElement?.matches('input,textarea,select')) render();
+}
 if (!location.hash && store.get('mode') === 'shop') location.hash = '#/shop';
 if (location.hash === '#/database') dbConsole(); else if (shopMode()) shopGo(); else start().catch((e) => { auth(e.message); });
 // The Android app carries these files itself. Everywhere else a new release replaces an open old page by itself, unless a window or a form is open.

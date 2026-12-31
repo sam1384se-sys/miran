@@ -3,6 +3,7 @@ import { addressOf, faNum } from './address.js';
 import { Hub, connect, deliver, goodEndpoint, wake } from './notify.js';
 import { snapshot, lastSnapshot, domainWatch } from './backup.js';
 import { findPlaces } from './places.js';
+import { FACTORY, plan } from './trip.js';
 export { Hub };
 import { priceCart, unitPrice } from '../public/pricing.js';
 const enc = new TextEncoder();
@@ -23,11 +24,17 @@ const VISITOR = ['phone_visitor', 'field_visitor'];
 const SELL = [...ADMIN, ...VISITOR];
 // Only the sales manager approves or rejects orders; everyone else just sees them.
 const APPROVE = ['sales_manager'];
+// Who makes sign-in keys for shops. The sales manager handles every key, the others the ones they made or whose shop is theirs.
+const KEYS = ['sales_manager', ...VISITOR, 'accountant'];
 // Only the accountant issues invoices and delivery orders.
 const ISSUE = ['accountant'];
-const ROLES = [...OFFICE, ...VISITOR, 'warehouse'], STORE = [...OFFICE, 'warehouse'];
-// The warehouse keeper can only reach stock, the team chat and their own account.
-const STORE_ROUTES = /^(GET \/(bootstrap|stock|unread|messages|batches\/\d+|files\/\d+\/part)|POST \/(stock|stock\/count|messages|messages\/\d+\/delete|files|files\/\d+\/part|logout|me\/role))$/;
+const ROLES = [...OFFICE, ...VISITOR, 'warehouse', 'driver'], STORE = [...OFFICE, 'warehouse'];
+// Who hands loads to the drivers.
+const LOADERS = [...ADMIN, 'warehouse'];
+// The warehouse keeper can only reach stock, the loads with their papers, the team chat and their own account.
+const STORE_ROUTES = /^(GET \/(bootstrap|own|stock|loads|docs\/\d+|unread|messages|batches\/\d+|files\/\d+\/part)|POST \/(own\/orders|own\/\d+\/cancel|stock|stock\/count|loads\/\d+|orders\/\d+\/status|messages|messages\/\d+\/delete|files|files\/\d+\/part|logout|me\/role))$/;
+// A driver only reaches their own round, its papers, the team chat and their own account.
+const DRIVER_ROUTES = /^(GET \/(bootstrap|own|trip|docs\/\d+|unread|messages|files\/\d+\/part)|POST \/(own\/orders|own\/\d+\/cancel|orders\/\d+\/status|loads\/\d+\/problem|customers\/\d+\/place|messages|messages\/\d+\/delete|files|files\/\d+\/part|logout|me\/role))$/;
 // A time-limited account may look at everything but not hand out or change access, or its time limit would mean nothing.
 const noTrial = (c) => { if (c.user.trial) throw new Err(403, 'با دسترسی آزمایشی نمی‌شود کد ساخت یا کاربری را تغییر داد.'); };
 const need = (u, roles) => { if (!roles.includes(u.role)) throw new Err(403, 'شما به این بخش دسترسی ندارید.'); };
@@ -77,37 +84,54 @@ async function whoami(c) {
   return c.db.prepare("SELECT u.id,u.phone,u.first,u.last,u.role,u.status,u.target,u.trial,CASE WHEN u.trial IS NOT NULL THEN u.code_expires END ends FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?1 AND s.kind='user' AND s.expires>?2 AND u.status='active' AND (u.trial IS NULL OR u.code_expires>?2)").bind(await sha(t), now()).first();
 }
 const SHOP_VISITOR = "COALESCE((SELECT id FROM users WHERE id=s.visitor_id AND status='active'),(SELECT id FROM users WHERE role IN ('phone_visitor','field_visitor','sales_manager','manager') AND status IN ('active','invited') AND trial IS NULL ORDER BY status='active' DESC, role='phone_visitor' DESC, role='field_visitor' DESC, role='sales_manager' DESC, id LIMIT 1))";
-// Sign-up is open: the account gets its own new customer record straight away. The phone is not verified, so it is never linked to an
-// existing customer here (that would expose their debt), and nobody can claim the wholesaler price for themselves.
+// Gives the account its own customer record, unless its key was made for an existing customer. The phone is not verified, so it is never linked to
+// an existing customer by phone (that would expose their debt), and nobody can claim the wholesaler price for themselves.
 async function activateShop(c, id) {
   const key = `shop-account-${id}`;
   await c.db.batch([
-    c.db.prepare(`INSERT INTO customers (shop,owner,phone,area,address,lat,lng,kind,created_by,uid) SELECT s.shop,s.owner,s.phone,s.area,s.address,s.lat,s.lng,CASE WHEN s.kind='عمده‌فروش' THEN '' ELSE s.kind END,${SHOP_VISITOR},?1 FROM shop_users s WHERE s.id=?2 ON CONFLICT(uid) DO NOTHING`).bind(key, id),
+    c.db.prepare(`INSERT INTO customers (shop,owner,phone,area,address,lat,lng,kind,created_by,uid) SELECT s.shop,s.owner,s.phone,s.area,s.address,s.lat,s.lng,CASE WHEN s.kind='عمده‌فروش' THEN '' ELSE s.kind END,${SHOP_VISITOR},?1 FROM shop_users s WHERE s.id=?2 AND s.customer_id IS NULL ON CONFLICT(uid) DO NOTHING`).bind(key, id),
     c.db.prepare("UPDATE shop_users SET status='active', customer_id=COALESCE(customer_id,(SELECT id FROM customers WHERE uid=?1)) WHERE id=?2 AND status<>'disabled'").bind(key, id),
   ]);
-  return json({ ok: true }, 200, { 'set-cookie': await openSession(c, id, 'shop') });
+  return json({ ok: true, shop: true }, 200, { 'set-cookie': await openSession(c, id, 'shop') });
+}
+const DASH = (k) => k.slice(0, 4) + '-' + k.slice(4);
+const keyBy = async (c, code) => code.length === 8 && await c.db.prepare('SELECT k.*,s.status,cu.shop cshop,cu.owner cowner,cu.phone cphone,cu.kind ckind,cu.area,cu.address,cu.lat,cu.lng FROM shop_keys k LEFT JOIN shop_users s ON s.id=k.shop_user_id LEFT JOIN customers cu ON cu.id=k.customer_id WHERE k.code_hash=?').bind(await sha(code)).first();
+/** A shop came with its key. The first time it still has to say what the manager left open; after that the key goes straight to the shelves. */
+async function shopIn(c, k) {
+  if (k.status === 'disabled') throw new Err(403, 'حساب شما غیرفعال شده است. با کارخانه تماس بگیرید.');
+  if (k.shop_user_id) return activateShop(c, k.shop_user_id);
+  return json({ shop: true, need: { shop: k.shop || k.cshop || '', owner: k.owner || k.cowner || '', phone: k.phone || k.cphone || '', kind: k.kind || k.ckind || '', area: k.area || '', address: k.address || '', lat: k.lat, lng: k.lng } });
+}
+const keyMine = (c) => (c.user.role === 'sales_manager' ? '1' : `(k.created_by=${+c.user.id} OR k.visitor_id=${+c.user.id} OR EXISTS(SELECT 1 FROM shop_users z WHERE z.id=k.shop_user_id AND z.visitor_id=${+c.user.id}))`);
+// A new key for a shop that already has an account; the old key and every open sign-in end.
+async function freshKey(c, id) {
+  const code = newKey(), r = await c.db.batch([
+    c.db.prepare("INSERT INTO shop_keys (code_hash,shop,owner,phone,customer_id,created_by,shop_user_id,used_at) SELECT ?1,shop,owner,phone,customer_id,?2,id,created_at FROM shop_users WHERE id=?3 AND status<>'disabled' ON CONFLICT(shop_user_id) DO UPDATE SET code_hash=excluded.code_hash").bind(await sha(code), c.user.id, id),
+    c.db.prepare("DELETE FROM sessions WHERE kind='shop' AND user_id=?").bind(id), log(c, 'کلید تازه برای فروشگاه', id),
+  ]);
+  if (!r[0].meta.changes) throw new Err(404, 'فروشگاه پیدا نشد یا غیرفعال است.');
+  return { code: DASH(code) };
 }
 async function whoshop(c) {
   const t = cookie(c.req, cookieName('shop')); if (!t) return null;
   return c.db.prepare(`SELECT s.id,s.phone,s.shop,s.owner,s.customer_id,${SHOP_VISITOR} visitor_id FROM sessions x JOIN shop_users s ON s.id=x.user_id WHERE x.token_hash=? AND x.kind='shop' AND x.expires>? AND s.status='active' AND s.customer_id IS NOT NULL`).bind(await sha(t), now()).first();
 }
 const log = (c, action, detail = '') => c.db.prepare('INSERT INTO audit (user_id,action,detail) VALUES (?,?,?)').bind(c.user?.id ?? null, action, String(detail).slice(0, 300));
-const newCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e8).padStart(8, '0');
 // Staff keys look like K7QF-2MXP: no look-alike characters, about 40 bits. They work until a manager replaces them.
 const KEYSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 // The accountant works on money and documents only. Everything not listed here answers 403.
-const DESK_ROUTES = /^(GET \/(bootstrap|dashboard|sales|orders|orders\/\d+|docs|docs\/\d+|customers\/\d+|finance|reports|returns|returns\/\d+|messages|unread|files\/\d+\/part)|POST \/(orders\/\d+\/(docs|status)|payments|payments\/\d+\/status|expenses|expenses\/\d+\/delete|messages|messages\/\d+\/delete|files|files\/\d+\/part|logout|me\/role))$/;
+const DESK_ROUTES = /^(GET \/(bootstrap|own|dashboard|sales|orders|orders\/\d+|docs|docs\/\d+|customers\/\d+|finance|reports|returns|returns\/\d+|keys|messages|unread|files\/\d+\/part)|POST \/(own\/orders|own\/\d+\/cancel|keys|keys\/\d+\/(code|delete)|orders\/\d+\/(docs|status)|payments|payments\/\d+\/status|expenses|expenses\/\d+\/delete|messages|messages\/\d+\/delete|files|files\/\d+\/part|logout|me\/role))$/;
 const newKey = () => [...crypto.getRandomValues(new Uint8Array(8))].map((x) => KEYSET[x % 32]).join('');
 const cleanKey = (v) => digits(v).toUpperCase().replace(/[^A-Z0-9]/g, '');
-async function issueCode(c, id, table = 'users') {
-  const staff = table === 'users', code = staff ? newKey() : newCode();
+async function issueCode(c, id) {
+  const code = newKey();
   const r = await c.db.batch([
-    c.db.prepare(`UPDATE ${table} SET code_hash=?, code_expires=?${staff ? ", status=CASE WHEN trial IS NULL THEN status ELSE 'invited' END" : ''} WHERE id=? AND status<>'disabled'`).bind(await sha(code), staff ? ((await c.db.prepare('SELECT trial FROM users WHERE id=?').bind(id).first())?.trial ? plus(1) : null) : plus(7), id),
-    ...(staff ? [c.db.prepare("DELETE FROM sessions WHERE kind='user' AND user_id=? AND token_hash<>?").bind(id, await sha(cookie(c.req, 'miran_s') || ''))] : []),
-    log(c, 'صدور کد', `${staff ? 'کاربر' : 'فروشگاه'} ${id}`),
+    c.db.prepare("UPDATE users SET code_hash=?, code_expires=?, status=CASE WHEN trial IS NULL THEN status ELSE 'invited' END WHERE id=? AND status<>'disabled'").bind(await sha(code), (await c.db.prepare('SELECT trial FROM users WHERE id=?').bind(id).first())?.trial ? plus(1) : null, id),
+    c.db.prepare("DELETE FROM sessions WHERE kind='user' AND user_id=? AND token_hash<>?").bind(id, await sha(cookie(c.req, 'miran_s') || '')),
+    log(c, 'صدور کد', `کاربر ${id}`),
   ]);
   if (!r[0].meta.changes) throw new Err(404, 'کاربر پیدا نشد یا غیرفعال است.');
-  return { code: staff ? code.slice(0, 4) + '-' + code.slice(4) : code };
+  return { code: DASH(code) };
 }
 
 // ---------- helpers ----------
@@ -130,8 +154,10 @@ const FREE = `(CASE WHEN p.stock IS NULL THEN NULL ELSE MAX(0,ROUND(p.stock-COAL
 const HELD = `COALESCE((SELECT ROUND(SUM(i.qty+i.gift),3) FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.product_id=p.id AND o.status='approved'),0)`;
 const cashPct = async (c) => Number((await c.db.prepare("SELECT v FROM settings WHERE k='cash_discount'").first())?.v) || 0;
 const NAME = "TRIM(u.first||' '||u.last)";
+// Purchases of the factory's own people: they are handed over at the factory and are nobody's sales result.
+const STAFF = 'پرسنل', ofStaff = (o) => o.source === 'staff', OWNER = (o, id) => (ofStaff(o) ? `#/own/${id}` : `#/orders/${id}`), SOLDBY = (id) => ` AND o.user_id=${+id} AND o.source<>'staff'`;
 async function orderFull(c, id) {
-  const o = await c.db.prepare(`SELECT o.*, cu.shop, cu.owner, cu.phone cphone, cu.address, cu.area, cu.lat, cu.lng, cu.credit_limit, b.balance, ${NAME} uname FROM orders o JOIN customers cu ON cu.id=o.customer_id JOIN balances b ON b.id=cu.id JOIN users u ON u.id=o.user_id WHERE o.id=?`).bind(id).first();
+  const o = await c.db.prepare(`SELECT o.*, cu.shop, cu.owner, cu.phone cphone, cu.address, cu.area, cu.lat, cu.lng, cu.credit_limit, b.balance, ${NAME} uname, (SELECT TRIM(x.first||' '||x.last) FROM users x WHERE x.id=o.driver_id) dname FROM orders o JOIN customers cu ON cu.id=o.customer_id JOIN balances b ON b.id=cu.id JOIN users u ON u.id=o.user_id WHERE o.id=?`).bind(id).first();
   if (!o) throw new Err(404, 'سفارش پیدا نشد.');
   if (VISITOR.includes(c.user.role) && o.user_id !== c.user.id && o.source !== 'shop') throw new Err(403, 'این سفارش برای ویزیتور دیگری است.');
   Object.defineProperty(o, 'op', { value: o.op, enumerable: false }); // edit marker: used to detect a concurrent edit, never sent out
@@ -142,20 +168,25 @@ async function orderFull(c, id) {
   o.items = r[0].results; o.batches = r[1].results;
   return o;
 }
-async function orderInput(c, b) {
-  const customer = int(b.customer_id, 'مشتری', 1);
+/** `staff`: a colleague writes the day the customer asked and the day the goods must go out. A shop orders today and may leave the day open. */
+async function orderInput(c, b, staff, own) {
+  const now = irToday(), asked = staff && day(b.request_date) || now, date = day(b.delivery_date);
+  if (staff && !date) bad('تاریخ ارسال را انتخاب کنید.');
+  if (asked > now) bad('تاریخ درخواست نمی‌تواند بعد از امروز باشد.');
+  if (date && date < asked) bad('تاریخ ارسال نمی‌تواند قبل از تاریخ درخواست باشد.');
+  const customer = own ? null : int(b.customer_id, 'مشتری', 1);
   const want = new Map();
   for (const i of Array.isArray(b.items) ? b.items.slice(0, 100) : []) want.set(int(i.product_id, 'محصول', 1), real(i.qty, 'تعداد', 0.001, 1e6));
   if (!want.size) bad('حداقل یک محصول انتخاب کنید.');
   const [cu, ps, promos] = (await c.db.batch([
-    c.db.prepare('SELECT kind FROM customers WHERE id=?').bind(customer), c.db.prepare('SELECT id,name,unit,price,active FROM products'), c.db.prepare('SELECT * FROM promos WHERE active=1'),
+    c.db.prepare('SELECT kind,staff_id FROM customers WHERE id=?').bind(customer), c.db.prepare('SELECT id,name,unit,price,active FROM products'), c.db.prepare('SELECT * FROM promos WHERE active=1'),
   ])).map((x) => x.results);
-  if (!cu[0]) bad('مشتری پیدا نشد.');
+  if (own) cu[0] = { kind: STAFF }; if (!cu[0] || (cu[0].staff_id && staff && VISITOR.includes(c.user.role))) bad('مشتری پیدا نشد.');
   const active = new Set(ps.filter((p) => p.active).map((p) => p.id));
   if ([...want.keys()].some((id) => !active.has(id))) bad('یکی از محصولات دیگر فعال نیست. صفحه را تازه کنید.');
   const discount = real(b.discount || 0, 'تخفیف', 0, 100);
   const { lines: items, subtotal } = priceCart([...want], ps, promos, cu[0].kind, irToday());
-  return { customer, items, discount, subtotal, total: Math.round(subtotal * (1 - discount / 100)), pay: oneOf(b.pay_method, PAY, 'روش پرداخت'), date: day(b.delivery_date), note: str(b.note, 500) };
+  return { customer, items, discount, subtotal, total: Math.round(subtotal * (1 - discount / 100)), pay: oneOf(b.pay_method, PAY, 'روش پرداخت'), date, asked, note: str(b.note, 500) };
 }
 /** Persian district and street of a point from OpenStreetMap. Empty strings when the map does not know, or does not answer in time. */
 async function whereIs(lat, lng) {
@@ -170,9 +201,9 @@ async function setPlace(c, b, id) {
   if (!(await c.db.prepare('UPDATE customers SET lat=?,lng=? WHERE id=?').bind(lat, lng, id).run()).meta.changes) throw new Err(404, 'مشتری پیدا نشد.');
   return { ok: true };
 }
-async function saveOrder(c, u, o, userId, shopId = null) {
+async function saveOrder(c, u, o, userId, shopId = null, source = shopId ? 'shop' : '') {
   await c.db.batch([
-    c.db.prepare('INSERT INTO orders (uid,customer_id,user_id,pay_method,discount,subtotal,total,delivery_date,note,source,shop_user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)').bind(u, o.customer, userId, o.pay, o.discount, o.subtotal, o.total, o.date, o.note, shopId ? 'shop' : '', shopId),
+    c.db.prepare('INSERT INTO orders (uid,customer_id,user_id,pay_method,discount,subtotal,total,delivery_date,request_date,note,source,shop_user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').bind(u, o.customer, userId, o.pay, o.discount, o.subtotal, o.total, o.date, o.asked, o.note, source, shopId),
     c.db.prepare(`INSERT INTO order_items (order_id,product_id,name,unit,qty,price,gift) SELECT o.id,${J('id')},${J('name')},${J('unit')},${J('qty')},${J('price')},${J('gift')} FROM orders o, json_each(?) j WHERE o.uid=?`).bind(JSON.stringify(o.items), u),
   ]);
   return c.db.prepare('SELECT id FROM orders WHERE uid=?').bind(u).first();
@@ -186,6 +217,8 @@ const J = (k) => `json_extract(j.value,'$.${k}')`;
 /** A batch that lost a race for the same goods is rolled back whole by the stock guard; tell the user to try again. */
 const guarded = async (c, q) => { try { return await c.db.batch(q); } catch (e) { if (/stock_guard|CHECK/.test(e.message)) throw new Err(409, 'موجودی همین حالا با سفارش دیگری تغییر کرد. دوباره امتحان کنید.'); throw e; } };
 // Everyone writes in the group; private chats are only with the sales manager.
+/** The purchase account of a colleague is only for the office. */
+const notColleague = async (c, id) => { if (VISITOR.includes(c.user.role) && (await c.db.prepare('SELECT staff_id FROM customers WHERE id=?').bind(id).first())?.staff_id) throw new Err(404, 'مشتری پیدا نشد.'); };
 const channelFor = async (c, ch) => {
   if (ch === 'all') return ch;
   const u = c.user, m = /^dm:(\d+)-(\d+)$/.exec(ch || '');
@@ -205,7 +238,7 @@ const fileText = (f) => (f.w ? '📷 عکس' : '📎 ' + f.name);
 const SOLD = "o.status IN ('approved','shipped','delivered')";
 const NODOC = '(SELECT COUNT(*) FROM documents d WHERE d.order_id=o.id)<2';
 async function docFull(c, id, where = '1', ...a) {
-  const d = await c.db.prepare(`SELECT d.*,o.status='cancelled' void,${NAME} issuer FROM documents d JOIN orders o ON o.id=d.order_id JOIN users u ON u.id=d.user_id WHERE d.id=? AND ${where}`).bind(id, ...a).first();
+  const d = await c.db.prepare(`SELECT d.*,o.driver_id,o.status='cancelled' void,${NAME} issuer FROM documents d JOIN orders o ON o.id=d.order_id JOIN users u ON u.id=d.user_id WHERE d.id=? AND ${where}`).bind(id, ...a).first();
   if (!d) throw new Err(404, 'سند پیدا نشد.');
   return { ...d, data: JSON.parse(d.data) };
 }
@@ -218,6 +251,29 @@ const checkReturn = (i, bs) => {
 };
 const FLOW = { approved: ['submitted'], rejected: ['submitted'], shipped: ['approved'], delivered: ['shipped'], cancelled: ['submitted', 'approved', 'shipped'] };
 
+const WAYBILL = "EXISTS (SELECT 1 FROM documents d WHERE d.order_id=o.id AND d.kind='waybill')", ARRIVED = `date(o.delivered_at,${TZ})=date('now',${TZ})`;
+const factoryOf = async (c) => { const r = await c.db.prepare("SELECT v FROM settings WHERE k='factory'").first(); return r ? { ...JSON.parse(r.v), set: true } : { ...FACTORY, set: false }; };
+/** Orders with their goods and papers, for the people who load and drive them. */
+async function loadsOf(c, where, ...a) {
+  const w = `FROM orders o WHERE ${where}`;
+  const [l, items, docs] = (await c.db.batch([
+    c.db.prepare(`SELECT o.id,o.status,o.source,o.status_note,o.total,o.pay_method,o.delivery_date,o.request_date,o.note,o.driver_id,o.delivered_at,o.customer_id,cu.shop,cu.owner,cu.phone,cu.area,cu.address,cu.lat,cu.lng,(SELECT ${NAME} FROM users u WHERE u.id=o.driver_id) driver FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE ${where} ORDER BY o.id LIMIT 200`).bind(...a),
+    c.db.prepare(`SELECT order_id,name,unit,qty+gift qty FROM order_items WHERE order_id IN (SELECT o.id ${w})`).bind(...a),
+    c.db.prepare(`SELECT id,kind,number,order_id FROM documents WHERE order_id IN (SELECT o.id ${w}) ORDER BY kind DESC`).bind(...a),
+  ])).map((x) => x.results);
+  return l.map((o) => ({ ...o, items: items.filter((i) => i.order_id === o.id), docs: docs.filter((d) => d.order_id === o.id) }));
+}
+/** The chosen driver with the plate of their last delivery order, or an empty one. */
+async function driverOf(c, v) {
+  if (!v) return { id: null, name: '', plate: '' };
+  const d = await c.db.prepare(`SELECT id,${NAME} name,COALESCE((SELECT d.plate FROM documents d JOIN orders o ON o.id=d.order_id WHERE o.driver_id=u.id AND d.kind='waybill' AND d.plate<>'' ORDER BY d.id DESC LIMIT 1),'') plate FROM users u WHERE id=? AND role='driver' AND status<>'disabled'`).bind(int(v, 'راننده', 1)).first();
+  return d || bad('راننده پیدا نشد.');
+}
+const newLoad = (c, o, id) => {
+  if (id && id !== o.driver_id) tell(c, { users: [id] }, `بار تازه برای شما: ${o.shop}`, [`سفارش ${faNum(o.id)}`, o.area, o.address].filter(Boolean).join('، '), '#/trip');
+  if (o.driver_id && id !== o.driver_id) tell(c, { users: [o.driver_id] }, `سفارش ${faNum(o.id)} از بار شما برداشته شد`, o.shop, '#/trip');
+};
+
 // ---------- routes ----------
 const open = {
   async 'GET /img/:id'(c, _, id) {
@@ -229,6 +285,8 @@ const open = {
   async 'POST /login'(c, b) {
     const k = 'code:' + c.ip, code = cleanKey(b.code); await limit(c.db, k, 20);
     const u = code.length === 8 && await c.db.prepare("SELECT id,status,trial,code_expires FROM users WHERE code_hash=?").bind(await sha(code)).first();
+    // The same box takes the keys of shops, so nobody is turned away for having pressed the wrong side.
+    const shop = !u && await keyBy(c, code); if (shop) { const r = await shopIn(c, shop); await c.db.prepare('DELETE FROM attempts WHERE k=?').bind(k).run(); return r; }
     if (!u) throw new Err(401, 'کد درست نیست. اگر کدتان عوض شده، کد تازه را از مدیر بگیرید.');
     if (!['active', 'invited'].includes(u.status)) throw new Err(403, 'حساب شما غیرفعال شده است.');
     // A trial starts counting at its first sign-in; the code and every session end together.
@@ -291,23 +349,26 @@ const open = {
     await c.db.prepare('INSERT INTO notices (kind,user_id,title,body,link) VALUES (?,?,?,?,?)').bind(me.kind, me.user_id, 'اعلان‌های میران روشن است', 'خبرهای تازه همین‌جا به شما می‌رسد.', me.kind === 'shop' ? '#/shop/account' : '#/me').run();
     c.ctx.waitUntil(wake(c.env, c.db, [me])); return json({ ok: true });
   },
-  async 'POST /shop/register'(c, b) {
-    const phone = mobile(b.phone), key = goodKey(b.key);
-    await limit(c.db, 'reg:' + c.ip, 20);
-    const salt = rand(16), hash = await passHash(key, salt), code = digits(b.code).trim();
-    const u = await c.db.prepare('SELECT * FROM shop_users WHERE phone=?').bind(phone).first();
-    if (code || u) {
-      await limit(c.db, 'scode:' + phone, 8);
-      if (!code) return json({ needCode: true, error: 'این شماره قبلاً ثبت شده. وارد شوید، یا برای تغییر رمز از کارخانه کد بگیرید.' }, 409);
-      if (!u || u.status === 'disabled' || !u.code_hash || u.code_expires < now() || !(await same(await sha(code), u.code_hash))) bad('کد درست نیست یا منقضی شده.');
-      if (!(await c.db.prepare('UPDATE shop_users SET pass_hash=?, salt=?, code_hash=NULL WHERE id=? AND code_hash=?').bind(hash, salt, u.id, u.code_hash).run()).meta.changes) bad('این کد قبلاً استفاده شده.');
-      await c.db.prepare("DELETE FROM sessions WHERE kind='shop' AND user_id=?").bind(u.id).run();
-      return activateShop(c, u.id);
-    }
-    const s = await c.db.prepare('INSERT INTO shop_users (phone,shop,owner,kind,area,address,lat,lng,pass_hash,salt) VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id').bind(phone, req(b.shop, 'نام فروشگاه', 100), req(b.owner, 'نام و نام خانوادگی', 80), str(b.kind, 40), str(b.area, 60), req(b.address, 'نشانی', 300), geo(b.lat, 90), geo(b.lng, 180), hash, salt).first();
-    tell(c, { roles: SELL }, 'فروشگاه تازه ثبت‌نام کرد', [str(b.shop, 100), str(b.owner, 80), str(b.area, 60)].filter(Boolean).join('، '), '#/shops');
-    return activateShop(c, s.id);
+  // First visit with a key: the shop's own details, then straight to ordering. Sign-up without a key is closed.
+  async 'POST /shop/join'(c, b) {
+    await limit(c.db, 'code:' + c.ip, 20);
+    const k = await keyBy(c, cleanKey(b.code)); if (!k) throw new Err(401, 'این کلید درست نیست یا عوض شده. کلید تازه را از کارخانه بگیرید.');
+    if (k.shop_user_id) return shopIn(c, k);
+    const phone = mobile(b.phone), shop = req(b.shop, 'نام فروشگاه', 100), owner = req(b.owner, 'نام و نام خانوادگی', 80), kind = str(b.kind, 40), area = str(b.area, 60), address = req(b.address, 'نشانی', 300), lat = geo(b.lat, 90), lng = geo(b.lng, 180);
+    const s = await c.db.prepare("INSERT INTO shop_users (phone,shop,owner,kind,area,address,lat,lng,customer_id,visitor_id,pass_hash,salt) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,customer_id,visitor_id,'key','key' FROM shop_keys WHERE id=?9 AND shop_user_id IS NULL ON CONFLICT(phone) DO NOTHING RETURNING id").bind(phone, shop, owner, kind, area, address, lat, lng, k.id).first();
+    if (!s) bad('این شماره موبایل قبلاً حساب دارد. از کارخانه بخواهید برای همان فروشگاه کلید تازه بسازد.');
+    if (!(await c.db.prepare('UPDATE shop_keys SET shop_user_id=?,used_at=? WHERE id=? AND shop_user_id IS NULL').bind(s.id, now(), k.id).run()).meta.changes) { await c.db.prepare('DELETE FROM shop_users WHERE id=?').bind(s.id).run(); bad('این کلید همین حالا استفاده شد. دوباره وارد شوید.'); }
+    const r = await activateShop(c, s.id);
+    if (k.customer_id) await c.db.prepare('UPDATE customers SET shop=?,owner=?,phone=?,area=?,address=?,lat=COALESCE(?,lat),lng=COALESCE(?,lng) WHERE id=?').bind(shop, owner, phone, area, address, lat, lng, k.customer_id).run();
+    // A colleague's own word on the kind of shop counts, also for the wholesaler price.
+    else if (k.kind) await c.db.prepare('UPDATE customers SET kind=? WHERE id=(SELECT customer_id FROM shop_users WHERE id=?)').bind(k.kind, s.id).run();
+    tell(c, { roles: ADMIN, users: k.visitor_id ? [k.visitor_id] : [] }, `${shop} با کلید وارد شد`, [owner, faNum(phone), area, address].filter(Boolean).join('، '), '#/shops');
+    const maker = await c.db.prepare('SELECT role FROM users WHERE id=?').bind(k.created_by).first();
+    if (!ADMIN.includes(maker?.role) && k.created_by !== k.visitor_id) tell(c, { users: [k.created_by] }, `${shop} با کلید شما وارد شد`, [owner, faNum(phone), area, address].filter(Boolean).join('، '), '#/keys');
+    return r;
   },
+  // Programs that have not picked up the new pages yet still know this one.
+  async 'POST /shop/register'() { throw new Err(403, 'ثبت‌نام با کلید انجام می‌شود. کلید را از کارخانه بگیرید و برنامه را یک بار ببندید و باز کنید.'); },
   async 'POST /shop/login'(c, b) {
     const phone = mobile(b.phone), key = goodKey(b.key);
     await limit(c.db, 'ip:' + c.ip, 60); await limit(c.db, 'slogin:' + phone, 10);
@@ -326,8 +387,8 @@ const open = {
   },
 };
 
-const TABLES = ['users', 'shop_users', 'products', 'customers', 'orders', 'order_items', 'payments', 'expenses', 'visits', 'messages', 'files', 'stock_moves', 'batches', 'order_batches', 'returns', 'return_items', 'promos', 'route_stops', 'settings', 'documents', 'audit'];
-const cols = (t) => (t === 'shop_users' ? 'id,phone,shop,owner,kind,area,address,status,customer_id,visitor_id,created_at' : t === 'users' ? 'id,phone,first,last,role,status,target,created_at' : '*');
+const TABLES = ['users', 'shop_users', 'shop_keys', 'products', 'customers', 'orders', 'order_items', 'payments', 'expenses', 'visits', 'messages', 'files', 'stock_moves', 'batches', 'order_batches', 'returns', 'return_items', 'promos', 'route_stops', 'settings', 'documents', 'audit'];
+const cols = (t) => (t === 'shop_keys' ? 'id,shop,owner,phone,kind,customer_id,visitor_id,created_by,created_at,shop_user_id,used_at' : t === 'shop_users' ? 'id,phone,shop,owner,kind,area,address,status,customer_id,visitor_id,created_at' : t === 'users' ? 'id,phone,first,last,role,status,target,created_at' : '*');
 const dbRoutes = {
   async 'GET /db/tables'(c) {
     const r = await c.db.batch(TABLES.map((t) => c.db.prepare(`SELECT COUNT(*) n FROM ${t}`)));
@@ -375,16 +436,16 @@ const shopRoutes = {
   },
   async 'GET /bootstrap'(c) {
     const id = c.shop.customer_id;
-    const [cu, products, promos, orders, payments, items, docs] = (await c.db.batch([
-      c.db.prepare(`SELECT c.shop,c.owner,c.kind,c.area,c.address,c.lat,c.lng,b.balance,(SELECT ${NAME} FROM users u WHERE u.id=?2) visitor FROM customers c JOIN balances b ON b.id=c.id WHERE c.id=?1`).bind(id, c.shop.visitor_id),
+    const pct = cashPct(c), [cu, products, promos, orders, payments, items, docs] = (await c.db.batch([
+      c.db.prepare(`SELECT c.shop,c.owner,c.kind,c.area,c.address,c.lat,c.lng,b.balance,(SELECT ${NAME} FROM users u WHERE u.id=?2) visitor,EXISTS(SELECT 1 FROM shop_keys WHERE shop_user_id=?3) keyed FROM customers c JOIN balances b ON b.id=c.id WHERE c.id=?1`).bind(id, c.shop.visitor_id, c.shop.id),
       c.db.prepare('SELECT id,name,category,unit,image,tint,price,active FROM products WHERE active=1 ORDER BY sort,id'),
       c.db.prepare("SELECT r.* FROM promos r JOIN customers c ON c.id=? WHERE r.active=1 AND (r.customer_kind='' OR r.customer_kind=c.kind)").bind(id),
-      c.db.prepare('SELECT id,status,status_note,total,subtotal,discount,pay_method,delivery_date,note,created_at,shop_user_id IS NOT NULL online FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 60').bind(id),
+      c.db.prepare('SELECT id,status,status_note,total,subtotal,discount,pay_method,delivery_date,request_date,note,created_at,shop_user_id IS NOT NULL online FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 60').bind(id),
       c.db.prepare('SELECT id,amount,method,due_date,status,created_at FROM payments WHERE customer_id=? ORDER BY id DESC LIMIT 40').bind(id),
       c.db.prepare('SELECT order_id,product_id,name,unit,qty,price,gift FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE customer_id=? ORDER BY id DESC LIMIT 60)').bind(id),
       c.db.prepare('SELECT d.id,d.kind,d.number,d.order_id FROM documents d JOIN orders o ON o.id=d.order_id WHERE o.customer_id=? ORDER BY d.kind DESC').bind(id),
     ])).map((x) => x.results);
-    return { cash: await cashPct(c), me: { ...cu[0], phone: c.shop.phone }, products, promos, payments, orders: orders.map((o) => ({ ...o, items: items.filter((i) => i.order_id === o.id), docs: docs.filter((d) => d.order_id === o.id) })) };
+    return { cash: await pct, me: { ...cu[0], phone: c.shop.phone }, products, promos, payments, orders: orders.map((o) => ({ ...o, items: items.filter((i) => i.order_id === o.id), docs: docs.filter((d) => d.order_id === o.id) })) };
   },
   async 'POST /orders'(c, b) {
     const u = uid(b.uid), dup = await c.db.prepare('SELECT id,shop_user_id FROM orders WHERE uid=?').bind(u).first();
@@ -407,7 +468,7 @@ const routes = {
   // shop owner accounts
   async 'GET /shops'(c) {
     need(c.user, [...OFFICE, ...VISITOR]);
-    return all(c.db.prepare(`SELECT s.id,s.phone,s.shop,s.owner,s.kind,s.area,s.address,s.status,s.customer_id,s.visitor_id,s.created_at,cu.shop customer,cu.kind ckind,cu.lat,cu.lng,(SELECT ${NAME} FROM users u WHERE u.id=${SHOP_VISITOR}) visitor,(SELECT COUNT(*) FROM orders o WHERE o.shop_user_id=s.id) orders FROM shop_users s LEFT JOIN customers cu ON cu.id=s.customer_id ORDER BY s.id DESC LIMIT 500`));
+    return all(c.db.prepare(`SELECT s.id,s.phone,s.shop,s.owner,s.kind,s.area,s.address,s.status,s.customer_id,s.visitor_id,s.created_at,(SELECT k.used_at FROM shop_keys k WHERE k.shop_user_id=s.id) keyed,cu.shop customer,cu.kind ckind,cu.lat,cu.lng,(SELECT ${NAME} FROM users u WHERE u.id=${SHOP_VISITOR}) visitor,(SELECT COUNT(*) FROM orders o WHERE o.shop_user_id=s.id) orders FROM shop_users s LEFT JOIN customers cu ON cu.id=s.customer_id ORDER BY s.id DESC LIMIT 500`));
   },
   async 'POST /shops/:id'(c, b, id) {
     need(c.user, ADMIN);
@@ -426,20 +487,46 @@ const routes = {
     else {
       // The record made at sign-up turned out to be an existing customer: move its history over and drop the duplicate.
       const old = await c.db.prepare('SELECT id FROM customers WHERE id=? AND uid=?').bind(s.customer_id, `shop-account-${id}`).first();
-      if (old) q.push(...['orders', 'payments', 'visits', 'returns', 'shop_users'].map((x) => c.db.prepare(`UPDATE ${x} SET customer_id=? WHERE customer_id=?`).bind(cu, old.id)),
+      if (old) q.push(...['orders', 'payments', 'visits', 'returns', 'shop_users', 'shop_keys'].map((x) => c.db.prepare(`UPDATE ${x} SET customer_id=? WHERE customer_id=?`).bind(cu, old.id)),
         c.db.prepare('UPDATE OR IGNORE route_stops SET customer_id=? WHERE customer_id=?').bind(cu, old.id), c.db.prepare('DELETE FROM route_stops WHERE customer_id=?').bind(old.id), c.db.prepare('DELETE FROM customers WHERE id=?').bind(old.id));
     }
     await c.db.batch(q);
     if (v && v !== s.visitor_id) tell(c, { users: [v] }, 'یک فروشگاه به شما سپرده شد', s.shop, '#/shops');
     return { ok: true };
   },
-  async 'POST /shops/:id/code'(c, _, id) { need(c.user, ADMIN); noTrial(c); return issueCode(c, int(id, 'فروشگاه', 1), 'shop_users'); },
+  // Also for shops that signed up with a phone number and password before keys existed.
+  async 'POST /shops/:id/code'(c, _, id) { need(c.user, APPROVE); noTrial(c); return freshKey(c, id); },
+  // keys for shops
+  async 'GET /keys'(c) {
+    need(c.user, KEYS);
+    return all(c.db.prepare(`SELECT k.id,k.shop,k.owner,k.phone,k.kind,k.customer_id,k.created_at,k.used_at,k.shop_user_id,cu.shop customer,s.shop sshop,s.owner sowner,s.phone sphone,s.area,s.address,s.status,(SELECT ${NAME} FROM users u WHERE u.id=k.created_by) maker,(SELECT COUNT(*) FROM orders o WHERE o.shop_user_id=s.id) orders FROM shop_keys k LEFT JOIN customers cu ON cu.id=k.customer_id LEFT JOIN shop_users s ON s.id=k.shop_user_id WHERE ${keyMine(c)} ORDER BY k.shop_user_id IS NOT NULL, k.id DESC LIMIT 500`));
+  },
+  // Everything about the shop may stay empty: then the shop writes it at its first sign-in.
+  async 'POST /keys'(c, b) {
+    need(c.user, KEYS); noTrial(c); const cu = b.customer_id ? int(b.customer_id, 'مشتری', 1) : null, v = b.visitor_id ? int(b.visitor_id, 'همکار مسئول', 1) : VISITOR.includes(c.user.role) ? c.user.id : null, code = newKey();
+    const x = cu && await c.db.prepare("SELECT shop,(SELECT COUNT(*) FROM shop_users WHERE customer_id=c.id) has,(SELECT COUNT(*) FROM shop_keys WHERE customer_id=c.id AND shop_user_id IS NULL) waits FROM customers c WHERE id=? AND staff_id IS NULL").bind(cu).first();
+    if (cu && !x) bad('مشتری پیدا نشد.'); if (x?.has) bad('این مشتری حساب خرید دارد. اگر کلیدش گم شده، از همین لیست «کلید تازه» را بزنید؛ اگر در لیست شما نیست، به مدیر فروش بگویید.'); if (x?.waits) bad('برای این مشتری قبلاً کلید ساخته شده. از همین لیست «کلید تازه» را بزنید؛ اگر در لیست شما نیست، به مدیر فروش بگویید.');
+    const u = v && await c.db.prepare("SELECT role FROM users WHERE id=? AND status='active'").bind(v).first(); if (v && (!u || !SELL.includes(u.role))) bad('همکار مسئول پیدا نشد.');
+    const shop = str(b.shop, 100), r = await c.db.prepare('INSERT INTO shop_keys (code_hash,shop,owner,phone,kind,customer_id,visitor_id,created_by) VALUES (?,?,?,?,?,?,?,?) RETURNING id').bind(await sha(code), shop, str(b.owner, 80), b.phone ? mobile(b.phone) : '', str(b.kind, 40), cu, v, c.user.id).first();
+    await log(c, 'ساخت کلید فروشگاه', shop || x?.shop || 'بدون نام').run();
+    for (const [role, link] of [['sales_manager', '#/keys'], ['manager', '#/shops']]) tell(c, { roles: [role] }, 'کلید تازه برای مشتری ساخته شد', `${shop || x?.shop || 'بدون نام؛ مشتری خودش وارد می‌کند'}، سازنده: ${fullName(c.user)}`, link);
+    return { id: r.id, code: DASH(code) };
+  },
+  async 'POST /keys/:id/code'(c, _, id) {
+    need(c.user, KEYS); noTrial(c); const k = await c.db.prepare(`SELECT shop_user_id s FROM shop_keys k WHERE id=? AND ${keyMine(c)}`).bind(id).first(); if (!k) throw new Err(404, 'کلید پیدا نشد.');
+    if (k.s) return freshKey(c, k.s);
+    const code = newKey(); await c.db.batch([c.db.prepare('UPDATE shop_keys SET code_hash=? WHERE id=?').bind(await sha(code), id), log(c, 'کلید تازه', id)]); return { code: DASH(code) };
+  },
+  async 'POST /keys/:id/delete'(c, _, id) {
+    need(c.user, KEYS); noTrial(c); const r = await c.db.prepare(`DELETE FROM shop_keys AS k WHERE id=? AND shop_user_id IS NULL AND ${keyMine(c)}`).bind(id).run();
+    if (r.meta.changes) await log(c, 'باطل کردن کلید', id).run(); else bad('این کلید استفاده شده. برای بستن حساب فروشگاه به مدیر فروش بگویید.'); return { ok: true };
+  },
   async 'POST /logout'(c) { await c.db.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha(cookie(c.req, 'miran_s'))).run(); return { ok: true }; },
   async 'GET /bootstrap'(c) {
     const mine = VISITOR.includes(c.user.role);
-    const r = await c.db.batch([
+    const pct = cashPct(c), r = await c.db.batch([
       c.db.prepare(`SELECT p.*,${FREE} free,${HELD} held FROM products p ORDER BY sort,id`),
-      c.db.prepare('SELECT c.*, b.balance FROM customers c JOIN balances b ON b.id=c.id ORDER BY c.shop'),
+      c.db.prepare(`SELECT c.*, b.balance FROM customers c JOIN balances b ON b.id=c.id ${mine ? 'WHERE c.staff_id IS NULL' : ''} ORDER BY c.shop`),
       c.db.prepare(`SELECT id,first,last,role,status FROM users u WHERE status IN ('active','disabled','invited') AND (trial IS NULL OR id=${c.user.id})`),
       c.db.prepare('SELECT * FROM promos ORDER BY active DESC, product_id, min_qty'),
       c.db.prepare("SELECT id,product_id,code,produced,expires,qty FROM batches WHERE qty>0 OR expires>date('now','-60 days') ORDER BY expires,id LIMIT 500"),
@@ -447,19 +534,20 @@ const routes = {
       c.db.prepare(`SELECT user_id,customer_id,result FROM visits WHERE date(created_at,${TZ})=date('now',${TZ}) UNION ALL SELECT user_id,customer_id,'سفارش داد' FROM orders WHERE date(created_at,${TZ})=date('now',${TZ}) AND source='' AND status NOT IN ('cancelled','rejected')`),
     ]);
     const x = r.map((i) => i.results);
+    if (c.user.role === 'driver') return { me: c.user, products: [], customers: [], users: x[2], promos: [], batches: [], stops: [], visited: [], cash: 0 };
     if (c.user.role === 'warehouse') return { me: c.user, products: x[0].map(({ price, ...p }) => p), customers: [], users: x[2], promos: [], batches: x[4], stops: [], visited: [], cash: 0 };
-    if (c.user.role === 'accountant') return { me: c.user, products: [], customers: x[1], users: x[2], promos: [], batches: [], stops: [], visited: [], cash: await cashPct(c) };
-    return { cash: await cashPct(c), me: c.user, products: x[0], customers: x[1], users: x[2], promos: x[3], batches: x[4], stops: x[5], visited: x[6] };
+    if (c.user.role === 'accountant') return { me: c.user, products: [], customers: x[1], users: x[2], promos: [], batches: [], stops: [], visited: [], cash: await pct };
+    return { cash: await pct, me: c.user, products: x[0], customers: x[1], users: x[2], promos: x[3], batches: x[4], stops: x[5], visited: x[6] };
   },
 
   // Daily sales of any period, for the month picker on the dashboard. Visitors only ever get their own.
   async 'GET /sales'(c) {
-    const [f, t] = range(c), w = VISITOR.includes(c.user.role) ? ` AND o.user_id=${c.user.id}` : '', d = `date(o.created_at,${TZ})`;
+    const [f, t] = range(c), w = VISITOR.includes(c.user.role) ? SOLDBY(c.user.id) : '', d = `date(o.created_at,${TZ})`;
     if (!(Date.parse(t) >= Date.parse(f) && Date.parse(t) - Date.parse(f) <= 31 * 864e5)) bad('بازه درست نیست.');
     return { days: await all(c.db.prepare(`SELECT ${d} d, SUM(total) v, COUNT(*) n FROM orders o WHERE ${SOLD}${w} AND ${d} BETWEEN ? AND ? GROUP BY 1`).bind(f, t)) };
   },
   async 'GET /dashboard'(c) {
-    const mine = VISITOR.includes(c.user.role), w = mine ? ` AND o.user_id=${c.user.id}` : '', wv = mine ? ` AND user_id=${c.user.id}` : '';
+    const mine = VISITOR.includes(c.user.role), w = mine ? SOLDBY(c.user.id) : '', wv = mine ? ` AND user_id=${c.user.id}` : '';
     const d = `date(o.created_at,${TZ})`, today = `date('now',${TZ})`;
     // Persian month start is computed in the browser and passed in.
     const m = day(c.url.searchParams.get('month')) || bad('ماه درست نیست.');
@@ -469,7 +557,7 @@ const routes = {
       q(`SELECT COUNT(*) n FROM orders o WHERE status='submitted'${w}`),
       q(`SELECT ${d} d, SUM(total) v, COUNT(*) n FROM orders o WHERE ${SOLD}${w} AND ${d}>date('now',${TZ},'-14 days') GROUP BY 1`),
       q(`SELECT i.name, SUM(ROUND(i.qty*i.price*(1-o.discount/100))) v, SUM(i.qty) q, i.unit FROM order_items i JOIN orders o ON o.id=i.order_id WHERE ${SOLD}${w} AND ${d}>=? GROUP BY i.product_id ORDER BY v DESC LIMIT 6`, m),
-      q(`SELECT u.id, ${NAME} name, u.role, u.target, COALESCE(SUM(o.total),0) v, COUNT(o.id) n FROM users u LEFT JOIN orders o ON o.user_id=u.id AND ${SOLD} AND ${d}>=?1 WHERE u.status='active' AND (u.trial IS NULL OR u.id=${c.user.id}) AND (u.role IN ('phone_visitor','field_visitor') OR o.id IS NOT NULL)${mine ? ` AND u.id=${c.user.id}` : ''} GROUP BY u.id ORDER BY v DESC`, m),
+      q(`SELECT u.id, ${NAME} name, u.role, u.target, COALESCE(SUM(o.total),0) v, COUNT(o.id) n FROM users u LEFT JOIN orders o ON o.user_id=u.id AND o.source<>'staff' AND ${SOLD} AND ${d}>=?1 WHERE u.status='active' AND (u.trial IS NULL OR u.id=${c.user.id}) AND (u.role IN ('phone_visitor','field_visitor') OR o.id IS NOT NULL)${mine ? ` AND u.id=${c.user.id}` : ''} GROUP BY u.id ORDER BY v DESC`, m),
       q(`SELECT COUNT(*) n FROM visits WHERE date(created_at,${TZ})=${today}${wv}`),
       q(`SELECT v.next_date, c.shop, c.id FROM visits v JOIN customers c ON c.id=v.customer_id WHERE v.next_date IS NOT NULL AND v.next_date>=date('now',${TZ},'-7 days') AND v.next_date<=date('now',${TZ},'+7 days')${mine ? ` AND v.user_id=${c.user.id}` : ''} AND NOT EXISTS (SELECT 1 FROM visits x WHERE x.customer_id=v.customer_id AND x.id>v.id) ORDER BY 1 LIMIT 8`),
       ...(mine ? [] : [
@@ -488,10 +576,46 @@ const routes = {
     return { sales: x(0)[0], waiting: x(1)[0].n, days: x(2), top: x(3), team: x(4), visits: x(5)[0].n, follow: x(6), ...(mine ? {} : { debt: x(7)[0].v, collected: x(8)[0].v, pendingPay: x(9)[0], pendingUsers: x(10)[0].n, low: x(11), pendingReturns: x(12)[0].n, expiring: x(13), pendingDocs: x(14)[0].n }) };
   },
 
+  // What people who work here buy for themselves. Everyone signed in may; the server fills in who buys, the price and the discount.
+  async 'GET /own'(c) {
+    const pct = cashPct(c), W = "FROM orders o WHERE o.user_id=? AND o.source='staff' ORDER BY o.id DESC LIMIT 60", [products, promos, orders, items, docs, bal] = (await c.db.batch([
+      c.db.prepare('SELECT id,name,category,unit,image,tint,price,active FROM products WHERE active=1 ORDER BY sort,id'),
+      c.db.prepare("SELECT * FROM promos WHERE active=1 AND customer_kind IN ('',?)").bind(STAFF),
+      c.db.prepare(`SELECT o.id,o.status,o.status_note,o.total,o.subtotal,o.discount,o.pay_method,o.delivery_date,o.request_date,o.note,o.created_at ${W}`).bind(c.user.id),
+      c.db.prepare(`SELECT order_id,product_id,name,unit,qty,price,gift FROM order_items WHERE order_id IN (SELECT o.id ${W})`).bind(c.user.id),
+      c.db.prepare(`SELECT id,kind,number,order_id FROM documents WHERE order_id IN (SELECT o.id ${W}) ORDER BY kind DESC`).bind(c.user.id),
+      c.db.prepare('SELECT b.balance FROM customers c JOIN balances b ON b.id=c.id WHERE c.staff_id=?').bind(c.user.id),
+    ])).map((x) => x.results);
+    return { kind: STAFF, cash: await pct, balance: bal[0]?.balance || 0, products, promos, orders: orders.map((o) => ({ ...o, items: items.filter((i) => i.order_id === o.id), docs: docs.filter((d) => d.order_id === o.id) })) };
+  },
+  async 'POST /own/orders'(c, b) {
+    const u = uid(b.uid), dup = await c.db.prepare('SELECT id,user_id FROM orders WHERE uid=?').bind(u).first();
+    if (dup) return dup.user_id === c.user.id ? { id: dup.id } : bad('شناسه تکراری است.');
+    await limit(c.db, 'own:' + c.user.id, 15);
+    const o = await orderInput(c, { ...b, discount: b.pay_method === 'نقد' ? await cashPct(c) : 0 }, false, true), name = fullName(c.user);
+    o.customer = (await c.db.prepare("INSERT INTO customers (shop,phone,kind,created_by,staff_id) VALUES (?1,(SELECT CASE WHEN phone LIKE '09%' THEN phone ELSE '' END FROM users WHERE id=?2),?3,?2,?2) ON CONFLICT(staff_id) DO UPDATE SET shop=excluded.shop RETURNING id").bind(name, c.user.id, STAFF).first()).id;
+    const r = await saveOrder(c, u, o, c.user.id, null, 'staff');
+    tell(c, { roles: ADMIN }, `خرید پرسنل: ${name}`, `سفارش ${faNum(r.id)}، ${o.total ? toman(o.total) : 'بدون قیمت'}`, `#/orders/${r.id}`);
+    return r;
+  },
+  async 'POST /own/:id/cancel'(c, _, id) {
+    const r = await c.db.prepare("UPDATE orders SET status='cancelled', status_note='لغو توسط خریدار', op=? WHERE id=? AND user_id=? AND source='staff' AND status='submitted'").bind(rand(8), id, c.user.id).run();
+    if (!r.meta.changes) throw new Err(409, 'این سفارش تأیید یا بسته شده و دیگر قابل لغو نیست. به مدیر فروش بگویید.');
+    tell(c, { roles: ADMIN }, `سفارش ${faNum(id)} لغو شد`, `${fullName(c.user)} خرید خودش را لغو کرد.`, `#/orders/${id}`); return { ok: true };
+  },
+
   // products & stock
+  // Only a product that nothing refers to can go; one that was ever sold or stocked is switched off instead.
+  async 'POST /products/:id/delete'(c, _, id) {
+    need(c.user, ADMIN); const p = await c.db.prepare('SELECT name FROM products WHERE id=?').bind(id).first(); if (!p) return { ok: true };
+    const free = [...['order_items', 'batches', 'return_items', 'stock_moves', 'promos'].map((t) => `NOT EXISTS(SELECT 1 FROM ${t} WHERE product_id=?1)`), 'NOT EXISTS(SELECT 1 FROM promos WHERE gift_product_id=?1)'].join(' AND ');
+    const r = await c.db.batch([c.db.prepare(`DELETE FROM product_images WHERE product_id=?1 AND ${free}`).bind(id), c.db.prepare(`DELETE FROM products WHERE id=?1 AND ${free}`).bind(id)]);
+    if (!r[1].meta.changes) bad(`«${p.name}» سفارش، موجودی یا قیمت ویژه دارد و پاک نمی‌شود. تیک «قابل سفارش باشد» را بردارید تا از لیست سفارش برود.`);
+    await log(c, 'حذف محصول', p.name).run(); return { ok: true };
+  },
   async 'POST /products'(c, b) {
     need(c.user, ADMIN);
-    const v = [req(b.name, 'نام محصول', 100), req(b.category, 'دسته', 40), req(b.unit, 'واحد', 20), oneOf(b.tint || 'navy', ['navy', 'red', 'amber', 'sky'], 'رنگ'), int(b.price, 'قیمت'), real(b.low_stock || 0, 'حد هشدار', 0, 1e9), b.active ? 1 : 0];
+    const v = [req(b.name, 'نام محصول', 100), req(b.category, 'دسته', 40), req(b.unit, 'واحد', 20), /^#[\da-f]{6}$/.test(b.tint) ? b.tint : oneOf(b.tint || 'navy', ['navy', 'red', 'gold', 'green', 'amber', 'sky', 'pink', 'brown', 'silver'], 'رنگ پوسته'), int(b.price, 'قیمت'), real(b.low_stock || 0, 'حد هشدار', 0, 1e9), b.active ? 1 : 0];
     let id = b.id ? int(b.id, 'محصول', 1) : null; const was = id && await c.db.prepare('SELECT price,active FROM products WHERE id=?').bind(id).first();
     if (id) {
       const r = await c.db.prepare('UPDATE products SET name=?,category=?,unit=?,tint=?,price=?,low_stock=?,active=? WHERE id=?').bind(...v, id).run();
@@ -500,7 +624,7 @@ const routes = {
     if (b.image) {
       const m = /^data:(image\/(?:webp|png|jpeg));base64,([A-Za-z0-9+/=]+)$/.exec(b.image);
       if (!m || m[2].length > 900000) bad('عکس مناسب نیست یا حجمش زیاد است.');
-      const data = Uint8Array.from(atob(m[2]), (x) => x.charCodeAt(0)), ver = rand(4);
+      const raw = atob(m[2]), data = new Uint8Array(raw.length), ver = rand(4); for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
       await c.db.batch([
         c.db.prepare('INSERT OR REPLACE INTO product_images VALUES (?,?,?,?)').bind(id, m[1], data, ver),
         c.db.prepare('UPDATE products SET image=? WHERE id=?').bind(`/api/img/${id}?v=${ver}`, id),
@@ -569,12 +693,15 @@ const routes = {
   async 'GET /stock'(c) { need(c.user, STORE); return all(c.db.prepare(`SELECT s.*, p.name, p.unit, ${NAME} uname FROM stock_moves s JOIN products p ON p.id=s.product_id JOIN users u ON u.id=s.user_id ORDER BY s.id DESC LIMIT 100`)); },
 
   // customers
-  async 'POST /customers/:id/place'(c, b, id) { return setPlace(c, b, int(id, 'مشتری', 1)); },
+  async 'POST /customers/:id/place'(c, b, id) {
+    if (c.user.role === 'driver' && !(await c.db.prepare("SELECT 1 FROM orders WHERE customer_id=? AND driver_id=? AND status IN ('approved','shipped')").bind(id, c.user.id).first())) throw new Err(403, 'این فروشگاه در مسیر شما نیست.');
+    return setPlace(c, b, int(id, 'مشتری', 1));
+  },
   async 'POST /customers'(c, b) {
     const v = [req(b.shop, 'نام فروشگاه', 100), str(b.owner, 80), str(digits(b.phone), 20), str(b.area, 60), str(b.address, 300), str(b.kind, 40), str(b.note, 500), geo(b.lat, 90), geo(b.lng, 180)];
     if (b.id) {
-      const id = int(b.id, 'مشتری', 1);
-      const r = await c.db.prepare('UPDATE customers SET shop=?,owner=?,phone=?,area=?,address=?,kind=?,note=?,lat=COALESCE(?,lat),lng=COALESCE(?,lng) WHERE id=?').bind(...v, id).run();
+      const id = int(b.id, 'مشتری', 1); await notColleague(c, id);
+      const r = await c.db.prepare('UPDATE customers SET shop=?,owner=?,phone=?,area=?,address=?,kind=CASE WHEN staff_id IS NULL THEN ? ELSE kind END,note=?,lat=COALESCE(?,lat),lng=COALESCE(?,lng) WHERE id=?').bind(...v, id).run();
       if (!r.meta.changes) throw new Err(404, 'مشتری پیدا نشد.');
       if (OFFICE.includes(c.user.role) && b.credit_limit !== undefined) await c.db.prepare('UPDATE customers SET credit_limit=? WHERE id=?').bind(int(b.credit_limit, 'سقف اعتبار'), id).run();
       return { id };
@@ -583,7 +710,20 @@ const routes = {
     await c.db.prepare('INSERT INTO customers (shop,owner,phone,area,address,kind,note,lat,lng,credit_limit,created_by,uid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid) DO NOTHING').bind(...v, OFFICE.includes(c.user.role) ? int(b.credit_limit || 0, 'سقف اعتبار') : 0, c.user.id, u).run();
     return c.db.prepare('SELECT id FROM customers WHERE uid=?').bind(u).first();
   },
+  // Only a customer entered by mistake can go: one with orders, money, visits or an account stays for the books and is edited instead.
+  async 'POST /customers/:id/delete'(c, _, id) {
+    need(c.user, SELL); const cu = await c.db.prepare(`SELECT c.shop,c.phone,c.created_by,EXISTS(SELECT 1 FROM orders WHERE customer_id=c.id) o,EXISTS(SELECT 1 FROM payments WHERE customer_id=c.id) p,EXISTS(SELECT 1 FROM returns WHERE customer_id=c.id) r,EXISTS(SELECT 1 FROM visits WHERE customer_id=c.id) v,EXISTS(SELECT 1 FROM shop_users WHERE customer_id=c.id) s,EXISTS(SELECT 1 FROM shop_keys WHERE customer_id=c.id) k FROM customers c WHERE id=?`).bind(id).first();
+    if (!cu) return { ok: true };
+    if (!ADMIN.includes(c.user.role) && cu.created_by !== c.user.id) throw new Err(403, 'این مشتری را همکار دیگری ثبت کرده. ویرایشش کنید یا به مدیر فروش بگویید.');
+    const why = [[cu.o, 'سفارش'], [cu.p, 'دریافتی'], [cu.r, 'مرجوعی'], [cu.v, 'ویزیت'], [cu.s, 'حساب خرید'], [cu.k && !cu.s, 'کلید خرید']].filter((x) => x[0]).map((x) => x[1]);
+    if (why.length) bad(`«${cu.shop}» ${why.join('، ')} دارد و پاک نمی‌شود تا حساب‌ها به هم نریزد. اگر اطلاعاتش اشتباه است، «ویرایش» را بزنید.`);
+    const free = ['orders', 'payments', 'returns', 'visits', 'shop_users', 'shop_keys'].map((t) => `NOT EXISTS(SELECT 1 FROM ${t} WHERE customer_id=?1)`).join(' AND ');
+    const r = await c.db.batch([c.db.prepare(`DELETE FROM route_stops WHERE customer_id=?1 AND ${free}`).bind(id), c.db.prepare(`DELETE FROM customers WHERE id=?1 AND ${free}`).bind(id)]);
+    if (!r[1].meta.changes) bad('همین حالا برای این مشتری چیزی ثبت شد. صفحه را تازه کنید.');
+    await log(c, 'حذف مشتری', `${cu.shop} ${cu.phone}`.trim()).run(); return { ok: true };
+  },
   async 'GET /customers/:id'(c, _, id) {
+    await notColleague(c, id);
     const w = VISITOR.includes(c.user.role) ? ` AND o.user_id=${c.user.id}` : '';
     const r = await c.db.batch([
       c.db.prepare('SELECT c.*, b.balance FROM customers c JOIN balances b ON b.id=c.id WHERE c.id=?').bind(id),
@@ -599,59 +739,68 @@ const routes = {
   // orders
   async 'GET /orders'(c) {
     const [f, t] = range(c), s = c.url.searchParams.get('status') || '';
-    const w = VISITOR.includes(c.user.role) ? ` AND (o.user_id=${c.user.id} OR o.source='shop')` : '';
-    return all(c.db.prepare(`SELECT o.id,o.source,o.total,o.status,o.pay_method,o.delivery_date,o.created_at,cu.shop,cu.owner,cu.area,cu.address,${NAME} uname,(SELECT COUNT(*) FROM order_items i WHERE i.order_id=o.id) n FROM orders o JOIN customers cu ON cu.id=o.customer_id JOIN users u ON u.id=o.user_id WHERE date(o.created_at,${TZ}) BETWEEN ?1 AND ?2 AND (?3='' OR o.status=?3)${w} ORDER BY o.id DESC LIMIT 300`).bind(f, t, s));
+    const w = VISITOR.includes(c.user.role) ? ` AND (o.user_id=${c.user.id} AND o.source<>'staff' OR o.source='shop')` : '';
+    return all(c.db.prepare(`SELECT o.id,o.source,o.total,o.status,o.pay_method,o.delivery_date,o.request_date,o.created_at,cu.shop,cu.owner,cu.area,cu.address,${NAME} uname,(SELECT COUNT(*) FROM order_items i WHERE i.order_id=o.id) n FROM orders o JOIN customers cu ON cu.id=o.customer_id JOIN users u ON u.id=o.user_id WHERE date(o.created_at,${TZ}) BETWEEN ?1 AND ?2 AND (?3='' OR o.status=?3)${w} ORDER BY o.id DESC LIMIT 300`).bind(f, t, s));
   },
   async 'GET /orders/:id'(c, _, id) { return { ...(await orderFull(c, id)), docs: await all(c.db.prepare('SELECT id,kind,number FROM documents WHERE order_id=? ORDER BY kind DESC').bind(id)) }; },
   // Invoices and delivery orders: only the accountant issues them; whoever may see the order may read and print them.
   async 'GET /docs'(c) {
     need(c.user, ISSUE);
     const r = await c.db.batch([
-      c.db.prepare(`SELECT o.id,o.total,o.status,o.created_at,cu.shop,cu.owner,(SELECT group_concat(kind) FROM documents d WHERE d.order_id=o.id) has FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE ${SOLD} AND ${NODOC} ORDER BY o.id DESC LIMIT 200`),
+      c.db.prepare(`SELECT o.id,o.total,o.status,o.source,o.created_at,cu.shop,cu.owner,(SELECT group_concat(kind) FROM documents d WHERE d.order_id=o.id) has FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE ${SOLD} AND ${NODOC} ORDER BY o.id DESC LIMIT 200`),
       c.db.prepare("SELECT d.id,d.kind,d.number,d.order_id,d.created_at,o.total,o.status='cancelled' void,json_extract(d.data,'$.shop') shop,json_extract(d.data,'$.owner') owner FROM documents d JOIN orders o ON o.id=d.order_id ORDER BY d.id DESC LIMIT 300"),
     ]);
     return { waiting: r[0].results, docs: r[1].results };
   },
-  async 'GET /docs/:id'(c, _, id) { const d = await docFull(c, id); await orderFull(c, d.order_id); return d; },
+  async 'GET /docs/:id'(c, _, id) { if (c.user.role === 'driver') return docFull(c, id, "(o.driver_id=? OR o.user_id=? AND o.source='staff')", c.user.id, c.user.id); const d = await docFull(c, id); await orderFull(c, d.order_id); return d; },
   async 'POST /orders/:id/docs'(c, b, id) {
-    need(c.user, ISSUE); const kind = oneOf(b.kind, ['invoice', 'waybill'], 'نوع سند'), o = await orderFull(c, id);
-    const data = JSON.stringify({ order_id: o.id, shop: o.shop, owner: o.owner, phone: o.cphone, area: o.area, address: o.address, uname: o.uname, pay_method: o.pay_method, delivery_date: o.delivery_date, note: o.note, subtotal: o.subtotal, discount: o.discount, total: o.total, items: o.items.map((i) => ({ product_id: i.product_id, name: i.name, unit: i.unit, qty: i.qty, price: i.price, gift: i.gift })), batches: o.batches });
+    need(c.user, ISSUE); const kind = oneOf(b.kind, ['invoice', 'waybill'], 'نوع سند'), o = await orderFull(c, id), way = kind === 'waybill', had = way && await c.db.prepare("SELECT 1 FROM documents WHERE order_id=? AND kind='waybill'").bind(id).first();
+    const dr = way && !ofStaff(o) && 'driver_id' in b ? await driverOf(c, b.driver_id) : null; if (dr?.id) { b.driver = dr.name; b.plate ||= dr.plate; }
+    const data = JSON.stringify({ order_id: o.id, ...(ofStaff(o) ? { staff: 1 } : {}), shop: o.shop, owner: o.owner, phone: o.cphone, area: o.area, address: o.address, uname: o.uname, pay_method: o.pay_method, delivery_date: o.delivery_date, request_date: o.request_date, note: o.note, subtotal: o.subtotal, discount: o.discount, total: o.total, items: o.items.map((i) => ({ product_id: i.product_id, name: i.name, unit: i.unit, qty: i.qty, price: i.price, gift: i.gift })), batches: o.batches });
     // One document of each kind per order, numbered without gaps. Issuing the delivery order again only updates driver, plate and note.
     await c.db.batch([
       c.db.prepare(`INSERT INTO documents (kind,number,order_id,user_id,driver,plate,note,data) SELECT ?1,(SELECT COALESCE(MAX(number),0)+1 FROM documents WHERE kind=?1),o.id,?3,?4,?5,?6,?7 FROM orders o WHERE o.id=?2 AND ${SOLD} ON CONFLICT(kind,order_id) DO UPDATE SET driver=excluded.driver,plate=excluded.plate,note=excluded.note WHERE kind='waybill'`).bind(kind, id, c.user.id, str(b.driver, 80), str(b.plate, 30), str(b.note, 300), data),
+      ...(dr ? [c.db.prepare("UPDATE orders SET driver_id=? WHERE id=? AND status IN ('approved','shipped')").bind(dr.id, id)] : []),
       log(c, kind === 'invoice' ? 'صدور فاکتور' : 'صدور حواله', `سفارش ${id}`),
     ]);
     const d = await c.db.prepare('SELECT id FROM documents WHERE kind=? AND order_id=?').bind(kind, id).first();
     if (!d || !['approved', 'shipped', 'delivered'].includes(o.status)) bad('حواله و فاکتور فقط برای سفارش تأییدشده صادر می‌شود.');
-    if (kind === 'invoice') { const t = `فاکتور سفارش ${faNum(id)} صادر شد`; tell(c, { users: [o.user_id] }, t, o.shop, `#/orders/${id}`, true); tell(c, { customer: o.customer_id }, t, toman(o.total), `#/shop/orders/${id}`, true); }
+    if (way && !had) tell(c, { roles: ['warehouse'] }, `حواله سفارش ${faNum(id)} صادر شد`, `${o.shop}${dr?.id ? `، راننده: ${dr.name}` : ''}. ${ofStaff(o) ? 'خرید پرسنل است؛ در کارخانه تحویل بدهید.' : 'بار را آماده کنید.'}`, '#/loads');
+    if (dr) newLoad(c, o, dr.id);
+    if (kind === 'invoice') { const t = `فاکتور سفارش ${faNum(id)} صادر شد`; tell(c, { users: [o.user_id] }, t, o.shop, OWNER(o, id), true); tell(c, { customer: o.customer_id }, t, toman(o.total), `#/shop/orders/${id}`, true); }
     return docFull(c, d.id);
   },
   async 'POST /orders'(c, b) {
     need(c.user, SELL);
     const u = uid(b.uid), dup = await c.db.prepare('SELECT id,user_id FROM orders WHERE uid=?').bind(u).first();
     if (dup) return dup.user_id === c.user.id ? { id: dup.id } : bad('شناسه تکراری است.');
-    const o = await orderInput(c, b), r = await saveOrder(c, u, o, c.user.id);
+    const o = await orderInput(c, b, true), r = await saveOrder(c, u, o, c.user.id);
     tell(c, { roles: ADMIN }, `سفارش تازه از ${await shopOf(c, o.customer)}`, `سفارش ${faNum(r.id)}، ${o.total ? toman(o.total) : 'بدون قیمت'}، ثبت: ${fullName(c.user)}`, `#/orders/${r.id}`);
     return r;
   },
   async 'POST /orders/:id'(c, b, id) {
-    need(c.user, SELL); const was = await orderFull(c, id); if (was.user_id !== c.user.id) need(c.user, ADMIN);
-    const o = await orderInput(c, b), op = rand(8), mark = 'EXISTS (SELECT 1 FROM orders WHERE id=? AND op=?)';
+    need(c.user, SELL); const was = await orderFull(c, id); if (was.user_id !== c.user.id || ofStaff(was)) need(c.user, ADMIN);
+    const o = await orderInput(c, ofStaff(was) ? { ...b, customer_id: was.customer_id } : b, true), op = rand(8), mark = 'EXISTS (SELECT 1 FROM orders WHERE id=? AND op=?)';
     const r = await c.db.batch([
-      c.db.prepare("UPDATE orders SET customer_id=?,pay_method=?,discount=?,subtotal=?,total=?,delivery_date=?,note=?,op=? WHERE id=? AND status='submitted'").bind(o.customer, o.pay, o.discount, o.subtotal, o.total, o.date, o.note, op, id),
+      c.db.prepare("UPDATE orders SET customer_id=?,pay_method=?,discount=?,subtotal=?,total=?,delivery_date=?,request_date=?,note=?,op=? WHERE id=? AND status='submitted'").bind(o.customer, o.pay, o.discount, o.subtotal, o.total, o.date, o.asked, o.note, op, id),
       c.db.prepare(`DELETE FROM order_items WHERE order_id=? AND ${mark}`).bind(id, id, op),
       c.db.prepare(`INSERT INTO order_items (order_id,product_id,name,unit,qty,price,gift) SELECT ?,${J('id')},${J('name')},${J('unit')},${J('qty')},${J('price')},${J('gift')} FROM json_each(?) j WHERE ${mark}`).bind(id, JSON.stringify(o.items), id, op),
     ]);
     if (!r[0].meta.changes) throw new Err(409, 'فقط سفارش در انتظار تأیید قابل ویرایش است.');
-    tell(c, { roles: APPROVE, users: [was.user_id] }, `سفارش ${faNum(id)} ویرایش شد`, `${was.shop}، ویرایش: ${fullName(c.user)}`, `#/orders/${id}`, true);
+    tell(c, { roles: APPROVE, users: ofStaff(was) ? [] : [was.user_id] }, `سفارش ${faNum(id)} ویرایش شد`, `${was.shop}، ویرایش: ${fullName(c.user)}`, `#/orders/${id}`, true);
+    if (ofStaff(was)) tell(c, { users: [was.user_id] }, `سفارش ${faNum(id)} شما ویرایش شد`, `ویرایش: ${fullName(c.user)}`, `#/own/${id}`, true);
     return { id: +id };
   },
   async 'POST /orders/:id/status'(c, b, id) {
     const o = await orderFull(c, id), to = oneOf(b.status, Object.keys(FLOW), 'وضعیت'), op = rand(8);
+    if (c.user.role === 'driver' && (to !== 'delivered' || o.driver_id !== c.user.id)) throw new Err(403, 'این بار برای شما نیست.');
+    const handed = ofStaff(o) && to === 'delivered'; // a colleague takes the goods at the factory, no driver in between
+    if (c.user.role === 'warehouse' && to !== 'shipped' && !handed) throw new Err(403, 'انباردار فقط ارسال بار را ثبت می‌کند.');
+    if (c.user.role === 'warehouse' && !(await c.db.prepare("SELECT 1 FROM documents WHERE order_id=? AND kind='waybill'").bind(id).first())) bad('حسابدار هنوز برای این سفارش حواله صادر نکرده است.');
     if (to === 'approved' || to === 'rejected') need(c.user, APPROVE);
     else if (to === 'cancelled') { if (!(o.status === 'submitted' && o.user_id === c.user.id)) need(c.user, ADMIN); }
-    else need(c.user, OFFICE);
-    if (!FLOW[to].includes(o.status)) throw new Err(409, 'وضعیت این سفارش همین حالا عوض شده. دوباره بازش کنید.');
+    else need(c.user, [...OFFICE, 'warehouse', 'driver']);
+    if (!FLOW[to].includes(o.status) && !(handed && o.status === 'approved')) throw new Err(409, 'وضعیت این سفارش همین حالا عوض شده. دوباره بازش کنید.');
     const mark = 'EXISTS (SELECT 1 FROM orders WHERE id=? AND op=?)', q = [];
     let { subtotal, total } = o;
     const items = o.items;
@@ -691,19 +840,63 @@ const routes = {
       c.db.prepare(`UPDATE batches SET qty=ROUND(qty+(SELECT qty FROM order_batches ob WHERE ob.order_id=?1 AND ob.batch_id=batches.id),3) WHERE id IN (SELECT batch_id FROM order_batches WHERE order_id=?1) AND EXISTS (SELECT 1 FROM orders WHERE id=?1 AND op=?2)`).bind(id, op),
       c.db.prepare(`INSERT INTO stock_moves (product_id,delta,reason,user_id) SELECT product_id,-delta,?1,?2 FROM stock_moves WHERE reason=?3 AND EXISTS (SELECT 1 FROM orders WHERE id=?4 AND op=?5)`).bind(`برگشت ${reason}`, c.user.id, reason, id, op));
     const r = await guarded(c, [
-      c.db.prepare('UPDATE orders SET status=?,status_note=?,subtotal=?,total=?,op=? WHERE id=? AND status=? AND op IS ?').bind(to, str(b.note, 300), subtotal, total, op, id, o.status, o.op),
+      c.db.prepare('UPDATE orders SET status=?1,status_note=?2,subtotal=?3,total=?4,op=?5,delivered_at=?9 WHERE id=?6 AND status=?7 AND op IS ?8').bind(to, str(b.note, 300), subtotal, total, op, id, o.status, o.op, to === 'delivered' ? now() : null),
       ...q, log(c, 'وضعیت سفارش', `${id}: ${o.status} → ${to}`),
     ]);
     if (!r[0].meta.changes) throw new Err(409, 'وضعیت این سفارش همین حالا عوض شده. دوباره بازش کنید.');
     const t = `سفارش ${faNum(id)} ${{ approved: 'تأیید شد', rejected: 'رد شد', shipped: 'ارسال شد', delivered: 'تحویل شد', cancelled: 'لغو شد' }[to]}`, why = str(b.note, 300);
-    tell(c, { users: [o.user_id], roles: to === 'cancelled' ? ADMIN : [] }, t, [o.shop, why].filter(Boolean).join('، '), `#/orders/${id}`);
+    const heads = to === 'cancelled' ? ADMIN : to === 'delivered' ? [...ADMIN, ...ISSUE] : [], line = [o.shop, why].filter(Boolean).join('، ');
+    if (ofStaff(o)) { tell(c, { users: [o.user_id] }, t, why || (total ? toman(total) : ''), `#/own/${id}`); if (heads.length) tell(c, { roles: heads }, t, line, `#/orders/${id}`); } else tell(c, { users: [o.user_id], roles: heads }, t, line, `#/orders/${id}`);
     tell(c, { customer: o.customer_id }, t, why || (total ? toman(total) : ''), `#/shop/orders/${id}`);
+    if (to === 'cancelled' && o.status !== 'submitted') { tell(c, { roles: ['warehouse'] }, t, `${o.shop}. اگر بار آماده شده، به انبار برگردد.`, '#/loads'); if (o.driver_id) tell(c, { users: [o.driver_id] }, t, o.shop, '#/trip'); }
+    if (to === 'shipped' && o.driver_id) tell(c, { users: [o.driver_id] }, `بار سفارش ${faNum(id)} آماده حرکت است`, o.shop, '#/trip');
     if (to === 'approved') {
       tell(c, { roles: ISSUE }, `سفارش ${faNum(id)} آماده فاکتور و حواله است`, o.shop, '#/docs');
-      tell(c, { roles: ['warehouse'] }, `سفارش ${faNum(id)} تأیید شد`, items.map((i) => `${i.name}: ${faNum(r3(i.qty + i.gift))} ${i.unit}`).join('، '), '#/stock');
+      tell(c, { roles: ['warehouse'] }, `سفارش ${faNum(id)} تأیید شد`, items.map((i) => `${i.name}: ${faNum(r3(i.qty + i.gift))} ${i.unit}`).join('، '), '#/loads');
       lowStock(c, items.map((i) => i.product_id), Object.fromEntries(items.map((i) => [i.product_id, i.qty + i.gift])));
     }
     return { ok: true };
+  },
+
+  // loads and drivers
+  // What the warehouse has to hand over: approved orders, first those with a delivery order, what is on the road, and what arrived today.
+  async 'GET /loads'(c) {
+    need(c.user, LOADERS); const [l, f] = await Promise.all([loadsOf(c, `(o.status IN ('approved','shipped') OR o.status='delivered' AND ${ARRIVED})`), factoryOf(c)]);
+    return { loads: l, factory: f };
+  },
+  // Gives a load to a driver, or takes it back with an empty driver.
+  async 'POST /loads/:id'(c, b, id) {
+    need(c.user, LOADERS); const d = await driverOf(c, b.driver_id), o = await orderFull(c, id); if (ofStaff(o)) bad('خرید پرسنل در کارخانه تحویل می‌شود و راننده نمی‌خواهد.'); if (!['approved', 'shipped'].includes(o.status)) bad('این بار دیگر قابل تغییر نیست.');
+    await c.db.batch([
+      c.db.prepare("UPDATE orders SET driver_id=? WHERE id=? AND status IN ('approved','shipped')").bind(d.id, id),
+      c.db.prepare("UPDATE documents SET driver=?,plate=? WHERE order_id=? AND kind='waybill'").bind(d.name, d.plate, id), log(c, 'راننده بار', `سفارش ${id}: ${d.name || 'بدون راننده'}`),
+    ]);
+    newLoad(c, o, d.id); return { ok: true };
+  },
+  async 'POST /loads/:id/problem'(c, b, id) {
+    need(c.user, ['driver']); const why = req(b.note, 'علت', 200), r = await c.db.prepare("UPDATE orders SET status_note=? WHERE id=? AND driver_id=? AND status='shipped' RETURNING user_id,(SELECT shop FROM customers WHERE id=customer_id) shop").bind('تحویل نشد: ' + why, id, c.user.id).first();
+    if (!r) throw new Err(404, 'این بار در مسیر شما نیست.');
+    const t = `سفارش ${faNum(id)} تحویل نشد`, d = `${r.shop}: ${why} (راننده: ${fullName(c.user)})`;
+    tell(c, { roles: [...ADMIN, ...ISSUE], users: [r.user_id] }, t, d, `#/orders/${id}`); tell(c, { roles: ['warehouse'] }, t, d, '#/loads'); return { ok: true };
+  },
+  // A driver's round in the best order. It starts at the factory, or at the last shop served today, or where the phone says the driver is.
+  async 'GET /trip'(c) {
+    need(c.user, ['driver', ...ADMIN]); const p = c.url.searchParams, who = c.user.role === 'driver' ? c.user.id : int(p.get('driver'), 'راننده', 1), gps = (k) => (p.get(k) ? Number(p.get(k)) : null);
+    const [l, factory] = await Promise.all([loadsOf(c, `o.driver_id=? AND (o.status='shipped' OR o.status='approved' AND ${WAYBILL} OR o.status='delivered' AND ${ARRIVED})`, who), factoryOf(c)]);
+    const of = (s) => l.filter((o) => o.status === s), road = of('shipped'), now_ = road.length ? road : of('approved'), done = of('delivered').sort((a, b) => (a.delivered_at < b.delivered_at ? 1 : -1));
+    // One stop per shop, also when it has several orders.
+    const by = new Map(); for (const o of now_) { const s = by.get(o.customer_id) || { id: o.customer_id, shop: o.shop, owner: o.owner, phone: o.phone, area: o.area, address: o.address, lat: o.lat, lng: o.lng, orders: [] }; s.orders.push(o); by.set(o.customer_id, s); }
+    // Where nobody opened the door goes to the end of the day: it comes back once every other shop has been served.
+    const every = [...by.values()], shut = every.filter((s) => s.orders.every((o) => o.status_note)), open_ = every.filter((s) => !shut.includes(s)), stops = open_.length ? open_ : shut, again = open_.length ? shut : [];
+    // No point on the map yet: the written address gives a rough one, marked as such.
+    await Promise.all(stops.filter((s) => s.lat === null && s.address).slice(0, 6).map(async (s) => { const r = await findPlaces([s.area, s.address].filter(Boolean).join('، '), false).catch(() => null), x = r?.list[0]; if (x) Object.assign(s, { lat: x.lat, lng: x.lng, rough: true }); }));
+    const lat = geo(gps('lat'), 90), lng = geo(gps('lng'), 180), last = done.find((o) => o.lat !== null), start = lat !== null && lng !== null ? { lat, lng, at: 'me' } : road.length && last ? { lat: last.lat, lng: last.lng, at: last.shop } : { ...factory, at: 'factory' };
+    const r = await plan(start, stops.filter((s) => s.lat !== null), factory);
+    return { ...r, start, factory, moving: !!road.length, lost: stops.filter((s) => s.lat === null), again, later: road.length ? of('approved') : [], done };
+  },
+  async 'POST /factory'(c, b) {
+    need(c.user, ADMIN); const lat = geo(b.lat, 90), lng = geo(b.lng, 180); if (lat === null || lng === null) bad('موقعیت درست نیست.');
+    await c.db.batch([c.db.prepare("INSERT INTO settings VALUES ('factory',?1) ON CONFLICT(k) DO UPDATE SET v=?1").bind(JSON.stringify({ lat, lng })), log(c, 'محل کارخانه', `${lat},${lng}`)]); return { ok: true };
   },
 
   // money
@@ -755,7 +948,7 @@ const routes = {
     const q = (s) => c.db.prepare(s).bind(f, t);
     const r = await c.db.batch([
       q(`SELECT i.name,i.unit,SUM(i.qty) q,SUM(i.gift) g,SUM(ROUND(i.qty*i.price*(1-o.discount/100))) v,COUNT(*) n FROM order_items i JOIN orders o ON o.id=i.order_id WHERE ${w} GROUP BY i.product_id,i.unit ORDER BY v DESC`),
-      q(`SELECT ${NAME} name,u.role,COUNT(*) n,SUM(o.total) v FROM orders o JOIN users u ON u.id=o.user_id WHERE ${w} GROUP BY u.id ORDER BY v DESC`),
+      q(`SELECT CASE WHEN o.source='staff' THEN 'خرید پرسنل' ELSE ${NAME} END name,CASE WHEN o.source='staff' THEN '' ELSE u.role END role,COUNT(*) n,SUM(o.total) v FROM orders o JOIN users u ON u.id=o.user_id WHERE ${w} GROUP BY CASE WHEN o.source='staff' THEN 0 ELSE u.id END ORDER BY v DESC`),
       q(`SELECT cu.shop name,cu.area,COUNT(*) n,SUM(o.total) v FROM orders o JOIN customers cu ON cu.id=o.customer_id WHERE ${w} GROUP BY cu.id ORDER BY v DESC LIMIT 100`),
       q(`SELECT ${NAME} name,COUNT(*) n,SUM(result='سفارش داد') ok FROM visits v JOIN users u ON u.id=v.user_id WHERE date(v.created_at,${TZ}) BETWEEN ? AND ? GROUP BY u.id ORDER BY n DESC`),
       q(`SELECT i.name,i.unit,i.reason,SUM(i.qty) q,SUM(ROUND(i.qty*i.price)) v FROM return_items i JOIN returns r ON r.id=i.return_id WHERE r.status='approved' AND date(r.created_at,${TZ}) BETWEEN ? AND ? GROUP BY i.product_id,i.reason ORDER BY v DESC`),
@@ -889,7 +1082,7 @@ const routes = {
       c.db.prepare('SELECT COUNT(*) OVER () n,id,shop,owner,area FROM shop_users WHERE id>? ORDER BY id DESC LIMIT 1').bind(int(c.url.searchParams.get('shops') || 0, 'شماره')),
       c.db.prepare("SELECT id FROM users WHERE role='sales_manager'"),
     ]);
-    const sm = new Set(r[3].results.map((u) => u.id)), chat = r[0].results.filter((x) => x.channel === 'all' || sm.has(id) || x.channel.slice(3).split('-').some((n) => +n !== id && sm.has(+n))); if (c.user.role === 'warehouse') return { chat, online: 0, last: 0 };
+    const sm = new Set(r[3].results.map((u) => u.id)), chat = r[0].results.filter((x) => x.channel === 'all' || sm.has(id) || x.channel.slice(3).split('-').some((n) => +n !== id && sm.has(+n))); if (['warehouse', 'driver'].includes(c.user.role)) return { chat, online: 0, last: 0 };
     return { chat, online: r[1].results[0].mine ?? r[1].results[0].n, last: r[1].results[0].last, shops: r[2].results[0] || { n: 0 } };
   },
   async 'POST /messages'(c, b) {
@@ -1055,6 +1248,7 @@ export default {
       const m = match(routes, request.method, path); if (!m) throw new Err(404, 'پیدا نشد.');
       c.user = await whoami(c); if (!c.user) throw new Err(401, 'دوباره وارد شوید.');
       if (c.user.role === 'warehouse' && !STORE_ROUTES.test(`${request.method} ${path}`)) throw new Err(403, 'این بخش در دسترس انباردار نیست.');
+      if (c.user.role === 'driver' && !DRIVER_ROUTES.test(`${request.method} ${path}`)) throw new Err(403, 'این بخش در دسترس راننده نیست.');
       if (c.user.role === 'accountant' && !DESK_ROUTES.test(`${request.method} ${path}`)) throw new Err(403, 'این بخش در دسترس حسابدار نیست.');
       const out = await m[0](c, body, m[1]);
       return out instanceof Response ? out : json(out);

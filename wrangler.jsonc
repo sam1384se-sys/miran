@@ -5,7 +5,7 @@
   "workers_dev": true,
   "routes": [{ "pattern": "miran.sam4.lol", "custom_domain": true }, { "pattern": "miran.saman84.loc.cc", "custom_domain": true }],
   "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/", "/api/*", "/app/*.exe", "/guide/*"] },
-  "d1_databases": [{ "binding": "DB", "database_name": "miran", "database_id": "44b1e666-7a9c-402b-910e-86161bd334f5", "migrations_dir": "migrations" },
+  "d1_databases": [{ "binding": "DB", "database_name": "miran-main-eu", "database_id": "4eee3e8f-2cc5-4a08-b924-3530264ae4f1", "migrations_dir": "migrations" },
     { "binding": "BACKUP", "database_name": "miran-backup", "database_id": "35153545-addd-48be-b61a-08e79da366fe", "migrations_dir": "backup/migrations" }],
   "triggers": { "crons": ["17 */4 * * *"] },
   "vars": { "MAIN_DOMAIN": "sam4.lol", "MAIN_DOMAIN_EXPIRES": "2027-04-06" },

@@ -1,0 +1,7 @@
+{
+  "platform": "node",
+  "port": 3000,
+  "node": { "version": "24" },
+  "disks": [{ "name": "data", "mountTo": "data" }],
+  "healthCheck": { "command": "CMD curl --fail http://localhost:3000/healthz || exit 1", "interval": 30, "timeout": 15, "retries": 2, "startPeriod": 5 }
+}

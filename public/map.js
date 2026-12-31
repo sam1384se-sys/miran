@@ -28,14 +28,22 @@ const km = (a, b) => { const r = Math.PI / 180, x = Math.sin((b.lat - a.lat) * r
 
 // Named maps live across re-renders, so zoom and position are not lost when the page or dialog redraws.
 const kept = {};
-export async function stopsMap(name, slot, stops, onPick) {
+/** Reads the road line the server sends (Google's polyline format, five decimals). */
+const lineOf = (s) => { const out = []; let i = 0, a = 0, b = 0; const next = () => { let r = 0, k = 0, c; do { c = s.charCodeAt(i++) - 63; r |= (c & 31) << k; k += 5; } while (c >= 32); return r & 1 ? ~(r >> 1) : r >> 1; }; while (i < s.length) { a += next(); b += next(); out.push([a / 1e5, b / 1e5]); } return out; };
+/** `round`: a driver's trip with its road line, its starting point and the factory. */
+export async function stopsMap(name, slot, stops, onPick, round) {
   const r = kept[name] ||= { el: Object.assign(document.createElement('div'), { className: 'map' }) }; slot.replaceWith(r.el);
   try { r.wait ||= create(r.el).then((x) => { if (x.map) Object.assign(r, x, { layer: x.L.layerGroup().addTo(x.map) }); }); await r.wait; } catch (e) { delete kept[name]; r.el.innerHTML = h`<p class="mapmsg">${e.message}</p>`; return; }
   if (!r.map) { delete kept[name]; return; }
   const { L, map, layer } = r, key = JSON.stringify(stops.map((c) => [c.id, c.lat, c.lng]).sort((a, b) => a[0] - b[0])), line = stops.filter((c) => c.no);
   map.invalidateSize(); layer.clearLayers(); r.at = stops.map((c) => [c.lat, c.lng]);
-  L.polyline(line.map((c) => [c.lat, c.lng]), { color: '#17145A', weight: 3, dashArray: '2 8', opacity: .7, interactive: false }).addTo(layer);
-  for (const c of stops) { const m = L.marker([c.lat, c.lng], { icon: pin(L, c.no ? num(c.no) : '+', c.no ? c.done ? 'done' : c.next ? 'next' : '' : 'off'), title: c.shop, alt: `${c.shop}${c.done ? '، ویزیت شده' : ''}`, zIndexOffset: c.next ? 500 : c.done || !c.no ? -500 : 0 }).on('click', () => onPick(c)).on('keydown', (e) => e.originalEvent.key === 'Enter' && onPick(c)).addTo(layer); if (stops.length <= 25) m.bindTooltip(String(h`${c.shop}`), { permanent: true, direction: 'bottom', className: 'mk-name', offset: [0, 0] }); }
+  if (round) {
+    const home = round.factory, road = round.line ? lineOf(round.line) : [round.start, ...line, home].map((c) => [c.lat, c.lng]);
+    L.polyline(road, { color: '#fff', weight: 9, opacity: .9, interactive: false }).addTo(layer); L.polyline(road, { color: '#17145A', weight: 5, ...(round.line ? {} : { dashArray: '2 9' }), interactive: false }).addTo(layer);
+    L.marker([home.lat, home.lng], { icon: brandPin(L), title: 'کارخانه میران', alt: 'کارخانه میران', zIndexOffset: -200, keyboard: false }).addTo(layer);
+    if (round.start.at === 'me') me(L, round.start).addTo(layer); r.at.push([home.lat, home.lng]);
+  } else L.polyline(line.map((c) => [c.lat, c.lng]), { color: '#17145A', weight: 3, dashArray: '2 8', opacity: .7, interactive: false }).addTo(layer);
+  for (const c of stops) { const m = L.marker([c.lat, c.lng], { icon: pin(L, c.no ? num(c.no) : '+', c.no ? c.done ? 'done' : c.next ? 'next' : '' : 'off'), title: c.shop, alt: `${c.shop}${c.done ? '، ویزیت شده' : ''}`, zIndexOffset: c.next ? 500 : c.done || !c.no ? -500 : 0 }).on('click', () => onPick(c)).on('keydown', (e) => e.originalEvent.key === 'Enter' && onPick(c)).addTo(layer); if (round ? c.next || stops.length === 1 : stops.length <= 25) m.bindTooltip(String(h`${c.shop}`), { permanent: true, direction: 'bottom', className: 'mk-name', offset: [0, 0] }); }
   if (r.key !== key) { r.key = key; map.fitBounds(r.at, { padding: [44, 44], maxZoom: 16 }); }
 }
 export async function showMe() {

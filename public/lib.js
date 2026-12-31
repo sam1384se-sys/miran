@@ -63,6 +63,17 @@ export const MONTHS = ['فروردین', 'اردیبهشت', 'خرداد', 'تی
 /** First day of the Persian month that is n months away from the given day. */
 export const monthAt = (s, n = 0) => { const [y, m] = g2j(s), i = y * 12 + m - 1 + n; return j2g(Math.floor(i / 12), i % 12 + 1, 1); };
 export const fmonth = (s) => { const [y, m] = g2j(s); return `${MONTHS[m - 1]} ${String(y).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d])}`; };
+/** Packaging colours of the products. A product may also carry its own colour as #rrggbb. */
+export const SKINS = { red: ['قرمز', '#d3141c'], navy: ['سرمه‌ای', '#17145a'], gold: ['طلایی', '#cfa04c'], green: ['سبز', '#1f9d3d'], amber: ['نارنجی', '#f08a1d'], sky: ['آبی', '#1c86d1'], pink: ['صورتی', '#e0567f'], brown: ['قهوه‌ای', '#7a4526'], silver: ['نقره‌ای', '#97a0b4'] };
+export const skinHex = (t) => (/^#[\da-f]{6}$/.test(t) ? t : (SKINS[t] || SKINS.navy)[1]);
+/** Style of a product card: --sk is the packaging colour, --skd the same colour dark enough to read on white. */
+export function skin(t) {
+  const x = skinHex(t), c = [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16)); let d = c;
+  const lum = (l) => l.map((v) => ((v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)).reduce((a, v, i) => a + v * [.2126, .7152, .0722][i], 0);
+  while (1.05 / (lum(d) + .05) < 4.6) d = d.map((v) => Math.floor(v * .94));
+  return `--sk:${c};--skd:${d}`;
+}
+export const dayPlus = (n) => new Date(Date.parse(today()) + n * 864e5).toISOString().slice(0, 10);
 export function dateField(name, label, value, extra = '') {
   const v = value ? g2j(value) : [0, 0, 0], y = g2j(today())[0];
   const opt = (list, s, ph) => [h`<option value="">${ph}</option>`, ...list.map(([a, b]) => h`<option value="${a}" ${a === s ? 'selected' : ''}>${b}</option>`)];
